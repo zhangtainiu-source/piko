@@ -70,6 +70,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -102,6 +103,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
 import coil3.request.CachePolicy
@@ -199,11 +201,44 @@ fun ImageViewerSurface(
     }
     val services = LocalPikoServices.current
     val platform = LocalPikoPlatform.current
+    val context = LocalPlatformContext.current
     val shortcutModifier = platform.shortcutModifier
     val pointers = LocalPointerSource.current
     val density = LocalDensity.current
     val pager = rememberPagerState(initialPage = initialIndex.coerceIn(images.indices)) { images.size }
     val scope = rememberCoroutineScope()
+    val prefetchedFullUrls = remember(images) { mutableStateMapOf<String, String>() }
+
+    // 停稳当前页后为前后各 1 张远程图片预热原图直链与磁盘缓存，翻页时无需再等接口返回与冷下载
+    LaunchedEffect(pager.settledPage, images, services, platform, context) {
+        val current = pager.settledPage
+        val targets = listOf(current + 1, current - 1)
+            .distinct()
+            .filter { it in images.indices }
+            .map { images[it] }
+        val loader = SingletonImageLoader.get(context)
+        for (adjacent in targets) {
+            val id = adjacent.id
+            if (id.isEmpty() || LocalLocation.isLocal(id) || id in prefetchedFullUrls) continue
+            val hasLocalHint = adjacent.params["local_path"]
+                ?.takeIf { it.isNotBlank() && platform.localFiles.exists(it) } != null
+            if (hasLocalHint) continue
+            launch {
+                val resolvedUrl = services.driveRepository.originalImageUrl(id)
+                    ?: services.mediaRepository.fetchDownloadUrl(id).getOrNull()
+                    ?: return@launch
+                prefetchedFullUrls[id] = resolvedUrl
+                val model = platform.resolveCoilModel(resolvedUrl)
+                loader.enqueue(
+                    ImageRequest.Builder(context)
+                        .data(model)
+                        .memoryCachePolicy(CachePolicy.DISABLED)
+                        .diskCachePolicy(CachePolicy.ENABLED)
+                        .build(),
+                )
+            }
+        }
+    }
     val focus = remember { FocusRequester() }
     val snackbarHostState = remember { SnackbarHostState() }
     val downloads = rememberDownloadLauncher()
@@ -383,6 +418,7 @@ fun ImageViewerSurface(
             if (page == pager.settledPage) {
                 ZoomableImagePage(
                     file = file,
+                    prefetchedUrl = prefetchedFullUrls[file.id],
                     isPaging = { pager.isScrollInProgress },
                     allowTouchDismiss = windowActions == null,
                     onViewerCommand = { viewerCommand = it },
@@ -764,6 +800,7 @@ private fun ViewerPreview(file: FileStat) {
 @Composable
 private fun ZoomableImagePage(
     file: FileStat,
+    prefetchedUrl: String? = null,
     isPaging: () -> Boolean,
     allowTouchDismiss: Boolean,
     onViewerCommand: (((ViewerCommand) -> Unit)?) -> Unit,
@@ -790,7 +827,8 @@ private fun ZoomableImagePage(
             explicitLocalPath != null -> explicitLocalPath
             completedLocalPath != null -> completedLocalPath
             LocalLocation.isLocal(file.id) -> file.thumbnailLink.takeIf { it.isNotBlank() }
-            else -> services.driveRepository.originalImageUrl(file.id)
+            else -> prefetchedUrl
+                ?: services.driveRepository.originalImageUrl(file.id)
                 ?: services.mediaRepository.fetchDownloadUrl(file.id).getOrNull()
         }
         if (fullUrl == null) ready = true

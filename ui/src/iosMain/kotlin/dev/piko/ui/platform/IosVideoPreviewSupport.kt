@@ -461,6 +461,9 @@ internal class IosPreviewBackend(
         if (pw > 0.0 && ph > 0.0) {
             return (pw / ph).toFloat()
         }
+        if (item.asset.statusOfValueForKey("tracks", error = null) != AVKeyValueStatusLoaded) {
+            return null
+        }
         val track = item.asset.tracksWithMediaType(AVMediaTypeVideo).firstOrNull() as? AVAssetTrack
             ?: return null
         val (nw, nh) = track.naturalSize.useContents { width to height }

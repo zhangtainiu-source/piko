@@ -94,6 +94,7 @@ class PlayerScreenState(
     onPersistAiSubtitleOnDemand: (suspend (Boolean) -> Unit)? = null,
     initialAiSubtitleSavedSeconds: Long = 0L,
     onAddAiSubtitleSavedSeconds: (suspend (Long) -> Unit)? = null,
+    private val preferDirectOriginalWhenCacheDisabled: Boolean = false,
 ) {
     var fileId by mutableStateOf(initialFileId)
         private set
@@ -438,6 +439,7 @@ class PlayerScreenState(
     private var usingProxy = false
     private var preferDirectLink = false
     private var directLinkTried = false
+    private var proxyFallbackTried = false
     private var stableJob: Job? = null
     private var startedThisAttempt by mutableStateOf(false)
     private var openStartedAt = TimeSource.Monotonic.markNow()
@@ -1124,6 +1126,7 @@ class PlayerScreenState(
         retryAttempt = 0
         preferDirectLink = false
         directLinkTried = false
+        proxyFallbackTried = false
         isRecovering = false
     }
 
@@ -1209,6 +1212,7 @@ class PlayerScreenState(
                         preferredResolution = requestedQuality,
                         defaultMaxHeight = configuredMaxHeight,
                         startPositionMillis = prewarmStartHint,
+                        preferDirectOriginal = preferDirectOriginalWhenCacheDisabled && !proxyFallbackTried,
                     ).getOrThrow()
                     unassignedPlayback = candidate
                     candidate.client?.let { playbackAccountClient = it }
@@ -1242,6 +1246,7 @@ class PlayerScreenState(
                                     preferredResolution = preferredCached,
                                     defaultMaxHeight = configuredMaxHeight,
                                     startPositionMillis = prewarmStartHint,
+                                    preferDirectOriginal = preferDirectOriginalWhenCacheDisabled && !proxyFallbackTried,
                                 ).getOrNull()
                                 if (reopened != null) {
                                     candidate.close()
@@ -1498,6 +1503,15 @@ class PlayerScreenState(
                 PikoLog.i(TAG, "Pre-first-frame proxy failure, retrying once via direct URL: ${logFile(fileId, title)}")
                 directLinkTried = true
                 preferDirectLink = true
+                isRecovering = true
+                reload()
+                return
+            }
+            if (!usingProxy && preferDirectOriginalWhenCacheDisabled && !proxyFallbackTried && activeQuality == null) {
+                PikoLog.i(TAG, "Pre-first-frame direct original failure, retrying once via proxy: ${logFile(fileId, title)}")
+                proxyFallbackTried = true
+                directLinkTried = true
+                preferDirectLink = false
                 isRecovering = true
                 reload()
                 return

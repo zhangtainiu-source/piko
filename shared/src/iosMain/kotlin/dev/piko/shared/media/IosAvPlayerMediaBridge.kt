@@ -189,12 +189,13 @@ class IosAvPlayerMediaBridge(
                 val watcher = launch {
                     try {
                         input.discard()
+                        // 客户端发完请求后正常半关闭写端（TCP FIN）仍会继续读响应体，绝不能主动取消响应
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Throwable) {
-                        // 客户端主动断开或 RST
+                        // 仅在客户端异常断开或 TCP RST 时取消上游读取
+                        response.cancel()
                     }
-                    response.cancel()
                 }
                 response.join()
                 watcher.cancel()
@@ -412,7 +413,7 @@ class IosAvPlayerMediaBridge(
         private const val TAG = "IosMediaBridge"
         private const val LOOPBACK = "127.0.0.1"
         private const val DEFAULT_CLIP_DURATION_SECONDS = 180L
-        private const val STREAM_BUFFER_BYTES = 32 * 1024
+        private const val STREAM_BUFFER_BYTES = 256 * 1024
         private const val MAX_LINE_BYTES = 8 * 1024L
         private const val MAX_HEADER_LINES = 100
         const val HLS_MIME_TYPE = "application/vnd.apple.mpegurl"

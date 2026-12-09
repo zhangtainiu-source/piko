@@ -131,6 +131,7 @@ internal class IosPlaybackBackend(
 
     val player: AVPlayer = AVPlayer().apply {
         actionAtItemEnd = AVPlayerActionAtItemEndPause
+        automaticallyWaitsToMinimizeStalling = true
         volume = 1f
         muted = false
     }
@@ -197,10 +198,12 @@ internal class IosPlaybackBackend(
     override val events: Flow<PlaybackBackendEvent> = _events.asSharedFlow()
 
     private var openTicket = 0L
+    private var seekTicket = 0L
     private var released = false
     private var desiredPlaying = false
     private var isLoadingItem = false
     private var isSeeking = false
+    private var isStalled = false
     private var readyEmitted = false
     private var failureEmitted = false
     private var tracksLoaded = false
@@ -210,6 +213,7 @@ internal class IosPlaybackBackend(
     private var currentItem: AVPlayerItem? = null
     private var wrappedUrl: WrappedAvPlayerUrl? = null
     private var pollJob: Job? = null
+    private var stalledRecoveryJob: Job? = null
     private var timeObserver: Any? = null
     private val itemObservers = mutableListOf<NSObjectProtocol>()
 
@@ -321,10 +325,33 @@ internal class IosPlaybackBackend(
             val asset = AVURLAsset.URLAssetWithURL(nsUrl, options = null)
             val item = AVPlayerItem.playerItemWithAsset(asset).apply {
                 preferredForwardBufferDuration = FORWARD_BUFFER_SECONDS
+                canUseNetworkResourcesForLiveStreamingWhilePaused = true
             }
             wrappedUrl = bridgeHandle
             currentItem = item
             registerItemObservers(item, ticket)
+            asset.loadValuesAsynchronouslyForKeys(
+                listOf("tracks", "availableMediaCharacteristicsWithMediaSelectionOptions"),
+            ) {
+                onMain {
+                    if (released || ticket != openTicket || currentItem !== item) return@onMain
+                    if (rawVideoAspect == null) {
+                        resolveVideoAspect(item)?.let { resolved ->
+                            rawVideoAspect = resolved
+                            updateEffectiveVideoAspect()
+                        }
+                    }
+                    if (!tracksLoaded &&
+                        asset.statusOfValueForKey(
+                            "availableMediaCharacteristicsWithMediaSelectionOptions",
+                            error = null,
+                        ) == AVKeyValueStatusLoaded
+                    ) {
+                        tracksLoaded = true
+                        refreshMediaTracks(item)
+                    }
+                }
+            }
 
             player.volume = currentVolume
             player.muted = currentVolume <= 0f
@@ -355,6 +382,15 @@ internal class IosPlaybackBackend(
                         onItemReady(item, ticket)
                     }
                 }
+                if (readyEmitted &&
+                    desiredPlaying &&
+                    isStalled &&
+                    !isSeeking &&
+                    item.isPlaybackLikelyToKeepUp() &&
+                    player.timeControlStatus == AVPlayerTimeControlStatusPaused
+                ) {
+                    applyPlaybackRate()
+                }
                 syncItemMetrics()
                 updateBufferingState()
                 delay(if (readyEmitted) STEADY_POLL_MS else READY_POLL_MS)
@@ -363,7 +399,12 @@ internal class IosPlaybackBackend(
     }
 
     private fun onItemReady(item: AVPlayerItem, ticket: Long) {
-        if (!tracksLoaded) {
+        if (!tracksLoaded &&
+            item.asset.statusOfValueForKey(
+                "availableMediaCharacteristicsWithMediaSelectionOptions",
+                error = null,
+            ) == AVKeyValueStatusLoaded
+        ) {
             tracksLoaded = true
             refreshMediaTracks(item)
         }
@@ -375,6 +416,7 @@ internal class IosPlaybackBackend(
         pendingStartMillis = 0L
         if (seekTarget > 0L) {
             val gen = feedback.generation
+            val mySeek = ++seekTicket
             isSeeking = true
             val cmTarget = CMTimeMake(value = seekTarget, timescale = 1_000)
             player.seekToTime(
@@ -383,7 +425,7 @@ internal class IosPlaybackBackend(
                 toleranceAfter = kCMTimeZero.readValue(),
             ) { _ ->
                 onMain {
-                    if (released || ticket != openTicket || currentItem !== item) return@onMain
+                    if (released || ticket != openTicket || mySeek != seekTicket || currentItem !== item) return@onMain
                     isSeeking = false
                     feedback.restarted(gen)
                     syncItemMetrics()
@@ -504,7 +546,21 @@ internal class IosPlaybackBackend(
             queue = mainQueue,
         ) { _ ->
             if (released || ticket != openTicket || currentItem !== item) return@addObserverForName
+            isStalled = true
             updateBufferingState()
+            if (desiredPlaying) {
+                stalledRecoveryJob?.cancel()
+                stalledRecoveryJob = scope.launch {
+                    delay(STALLED_RECOVERY_DELAY_MS)
+                    if (released || ticket != openTicket || currentItem !== item || !desiredPlaying || isSeeking) {
+                        return@launch
+                    }
+                    if (item.isPlaybackLikelyToKeepUp() || player.timeControlStatus == AVPlayerTimeControlStatusPaused) {
+                        applyPlaybackRate()
+                        updateBufferingState()
+                    }
+                }
+            }
         }
     }
 
@@ -546,12 +602,16 @@ internal class IosPlaybackBackend(
         if (readyEmitted && !isSeeking && !inPlayGrace) {
             when (player.timeControlStatus) {
                 AVPlayerTimeControlStatusPlaying -> {
+                    isStalled = false
+                    stalledRecoveryJob?.cancel()
                     desiredPlaying = true
                     isPlaying = true
                 }
                 AVPlayerTimeControlStatusPaused -> {
-                    desiredPlaying = false
-                    isPlaying = false
+                    if (!isStalled && item.isPlaybackLikelyToKeepUp()) {
+                        desiredPlaying = false
+                        isPlaying = false
+                    }
                 }
             }
         }
@@ -574,7 +634,15 @@ internal class IosPlaybackBackend(
     }
 
     private fun resolveVideoAspect(item: AVPlayerItem): Float? {
-        val track = item.asset.tracksWithMediaType(AVMediaTypeVideo).firstOrNull() as? platform.AVFoundation.AVAssetTrack
+        val (pw, ph) = item.presentationSize.useContents { width to height }
+        if (pw.isFinite() && ph.isFinite() && pw > 0.0 && ph > 0.0) {
+            return (pw / ph).toFloat().takeIf { it.isFinite() && it > 0.05f && it < 20f }
+        }
+        val asset = item.asset
+        if (asset.statusOfValueForKey("tracks", error = null) != AVKeyValueStatusLoaded) {
+            return null
+        }
+        val track = asset.tracksWithMediaType(AVMediaTypeVideo).firstOrNull() as? platform.AVFoundation.AVAssetTrack
             ?: return null
         val (w, h) = track.naturalSize.useContents { width to height }
         if (!w.isFinite() || !h.isFinite() || w <= 0.0 || h <= 0.0) return null
@@ -620,6 +688,8 @@ internal class IosPlaybackBackend(
     override fun play() {
         onMain {
             if (released) return@onMain
+            isStalled = false
+            stalledRecoveryJob?.cancel()
             desiredPlaying = true
             isPlaying = true
             IosHostBridge.configurePlaybackAudioSession(TAG)
@@ -633,6 +703,8 @@ internal class IosPlaybackBackend(
     override fun pause() {
         onMain {
             if (released) return@onMain
+            isStalled = false
+            stalledRecoveryJob?.cancel()
             desiredPlaying = false
             isPlaying = false
             lastPlayCommandMark = null
@@ -652,18 +724,26 @@ internal class IosPlaybackBackend(
                 return@onMain
             }
             val ticket = openTicket
+            val mySeek = ++seekTicket
             val gen = feedback.invalidate()
             isSeeking = true
+            isStalled = false
+            stalledRecoveryJob?.cancel()
             isBuffering = true
             val cmTarget = CMTimeMake(value = clamped, timescale = 1_000)
+            val tolerance = CMTimeMakeWithSeconds(SEEK_TOLERANCE_SECONDS, PREFERRED_TIMESCALE)
             player.seekToTime(
                 cmTarget,
-                toleranceBefore = kCMTimeZero.readValue(),
-                toleranceAfter = kCMTimeZero.readValue(),
-            ) { _ ->
+                toleranceBefore = tolerance,
+                toleranceAfter = tolerance,
+            ) { finished ->
                 onMain {
-                    if (released || ticket != openTicket || currentItem !== item) return@onMain
+                    if (released || ticket != openTicket || mySeek != seekTicket || currentItem !== item) return@onMain
                     isSeeking = false
+                    if (!finished) {
+                        updateBufferingState()
+                        return@onMain
+                    }
                     feedback.restarted(gen)
                     syncItemMetrics()
                     if (desiredPlaying) applyPlaybackRate() else player.pause()
@@ -752,6 +832,9 @@ internal class IosPlaybackBackend(
     private fun detachCurrentItemLocked() {
         pollJob?.cancel()
         pollJob = null
+        stalledRecoveryJob?.cancel()
+        stalledRecoveryJob = null
+        seekTicket++
         val center = NSNotificationCenter.defaultCenter
         itemObservers.forEach { center.removeObserver(it) }
         itemObservers.clear()
@@ -760,6 +843,7 @@ internal class IosPlaybackBackend(
         isPlaying = false
         isLoadingItem = false
         isSeeking = false
+        isStalled = false
         isBuffering = false
         readyEmitted = false
         failureEmitted = false
@@ -779,12 +863,14 @@ internal class IosPlaybackBackend(
         subtitleSelectionGroup = null
         audioOptionsById = emptyMap()
         subtitleOptionsById = emptyMap()
+        val staleAsset = currentItem?.asset
         currentItem = null
         feedback.invalidate()
 
         player.pause()
         // 先让 AVPlayer 解除对回环 URL 的持有，再注销桥接令牌，防止收到 404
         player.replaceCurrentItemWithPlayerItem(null)
+        staleAsset?.cancelLoading()
         wrappedUrl?.close()
         wrappedUrl = null
     }
@@ -800,11 +886,13 @@ internal class IosPlaybackBackend(
     private companion object {
         const val TAG = "IosPlayer"
         const val DEFAULT_DURATION_SECONDS = 3600L
-        const val FORWARD_BUFFER_SECONDS = 15.0
+        const val FORWARD_BUFFER_SECONDS = 30.0
+        const val SEEK_TOLERANCE_SECONDS = 0.5
         const val PREFERRED_TIMESCALE = 600
-        const val PERIODIC_INTERVAL_SECONDS = 0.2
+        const val PERIODIC_INTERVAL_SECONDS = 0.25
         const val READY_POLL_MS = 50L
-        const val STEADY_POLL_MS = 200L
+        const val STEADY_POLL_MS = 500L
+        const val STALLED_RECOVERY_DELAY_MS = 400L
         const val PLAY_COMMAND_GRACE_MS = 250L
     }
 }

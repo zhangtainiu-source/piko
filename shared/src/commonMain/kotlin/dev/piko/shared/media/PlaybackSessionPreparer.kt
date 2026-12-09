@@ -223,6 +223,13 @@ const val AUTO_QUALITY = "Auto"
 /** 清晰度菜单里代表原画的那一项，也是 [PikoMediaRepository] 认的原画标识。 */
 const val ORIGINAL_QUALITY = "Original"
 
+private val DIRECT_AVPLAYER_ORIGINAL_EXTENSIONS = setOf(
+    "mp4", "mov", "m4v", "m4a", "mp3", "aac", "wav",
+)
+
+internal fun isDirectAvPlayerOriginalName(name: String): Boolean =
+    name.substringAfterLast('.', "").lowercase() in DIRECT_AVPLAYER_ORIGINAL_EXTENSIONS
+
 fun mediaKindOf(name: String): PlayableMediaKind = when {
     name.substringAfterLast('.', "").lowercase() in setOf("avif", "bmp", "heic", "heif", "jpeg", "jpg", "png", "webp") -> PlayableMediaKind.Image
     name.substringAfterLast('.', "").lowercase() == "gif" -> PlayableMediaKind.UnsupportedImage
@@ -575,6 +582,7 @@ internal class PlaybackSessionPreparer(
         preferredResolution: String? = null,
         defaultMaxHeight: Int = 0,
         startPositionMillis: Long = 0L,
+        preferDirectOriginal: Boolean = false,
     ): Result<PreparedPlayback> {
         val accountClient = requireClient()
         val initialBudget = playbackBufferBudget()
@@ -588,8 +596,15 @@ internal class PlaybackSessionPreparer(
         var created: PreparedPlayback? = null
         try {
             return withContext(owner) {
-                preparePlaybackOwned(accountClient, owner, fileId, preferredResolution, defaultMaxHeight, startPositionMillis)
-                    .onSuccess { created = it }
+                preparePlaybackOwned(
+                    client = accountClient,
+                    owner = owner,
+                    fileId = fileId,
+                    preferredResolution = preferredResolution,
+                    defaultMaxHeight = defaultMaxHeight,
+                    startPositionMillis = startPositionMillis,
+                    preferDirectOriginal = preferDirectOriginal,
+                ).onSuccess { created = it }
             }.onFailure { owner.close() }
         } catch (e: Throwable) {
             created?.close()
@@ -605,6 +620,7 @@ internal class PlaybackSessionPreparer(
         preferredResolution: String?,
         defaultMaxHeight: Int,
         startPositionMillis: Long,
+        preferDirectOriginal: Boolean = false,
     ): Result<PreparedPlayback> =
         withContext(Dispatchers.Default) {
             runSuspendCatching {
@@ -644,7 +660,14 @@ internal class PlaybackSessionPreparer(
                 val resolved = detail.resolveVariant(preferenceFor(resolution))
                 val info = playableMediaInfo(detail, resolved, fileId)
                 val leased = LeasedFile.isLeased(fileId)
-                val stream = if (info.kind == PlayableMediaKind.Video || info.kind == PlayableMediaKind.Audio) {
+                // 关闭视频播放缓存且为 iOS AVPlayer 原生封装原画时，跳过本地缓存池与代理以减少中转与落盘
+                val directOriginalEligible = preferDirectOriginal &&
+                    !playbackCacheEnabled() &&
+                    resolved.isOrigin &&
+                    !leased &&
+                    info.currentUrl.isNotBlank() &&
+                    isDirectAvPlayerOriginalName(detail.name)
+                val stream = if ((info.kind == PlayableMediaKind.Video || info.kind == PlayableMediaKind.Audio) && !directOriginalEligible) {
                     openProxyStream(client, detail, resolved, leased = leased)
                 } else {
                     null

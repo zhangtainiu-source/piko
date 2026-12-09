@@ -108,6 +108,7 @@ internal fun IosVideoPlayerScreen(
             onPersistAiSubtitleOnDemand = { preferences.setAiSubtitleOnDemand(it) },
             initialAiSubtitleSavedSeconds = snapshot.aiSubtitleSavedSeconds,
             onAddAiSubtitleSavedSeconds = { preferences.addAiSubtitleSavedSeconds(it) },
+            preferDirectOriginalWhenCacheDisabled = true,
         ).also { stateRef = it }
     }
 
