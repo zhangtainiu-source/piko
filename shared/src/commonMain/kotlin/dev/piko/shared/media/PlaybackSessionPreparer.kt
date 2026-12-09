@@ -230,6 +230,13 @@ private val DIRECT_AVPLAYER_ORIGINAL_EXTENSIONS = setOf(
 internal fun isDirectAvPlayerOriginalName(name: String): Boolean =
     name.substringAfterLast('.', "").lowercase() in DIRECT_AVPLAYER_ORIGINAL_EXTENSIONS
 
+/** 判断当前媒体是否满足 iOS `AVPlayer` 原生直连播放条件（原画、HTTP(S) 直链、Apple 原生封装）。 */
+internal fun isDirectOriginalCandidate(info: PlayableMediaInfo): Boolean =
+    info.isOrigin &&
+        (info.kind == PlayableMediaKind.Video || info.kind == PlayableMediaKind.Audio) &&
+        (info.currentUrl.startsWith("http://", ignoreCase = true) || info.currentUrl.startsWith("https://", ignoreCase = true)) &&
+        isDirectAvPlayerOriginalName(info.name)
+
 fun mediaKindOf(name: String): PlayableMediaKind = when {
     name.substringAfterLast('.', "").lowercase() in setOf("avif", "bmp", "heic", "heif", "jpeg", "jpg", "png", "webp") -> PlayableMediaKind.Image
     name.substringAfterLast('.', "").lowercase() == "gif" -> PlayableMediaKind.UnsupportedImage
@@ -663,10 +670,8 @@ internal class PlaybackSessionPreparer(
                 // 关闭视频播放缓存且为 iOS AVPlayer 原生封装原画时，跳过本地缓存池与代理以减少中转与落盘
                 val directOriginalEligible = preferDirectOriginal &&
                     !playbackCacheEnabled() &&
-                    resolved.isOrigin &&
                     !leased &&
-                    info.currentUrl.isNotBlank() &&
-                    isDirectAvPlayerOriginalName(detail.name)
+                    isDirectOriginalCandidate(info)
                 val stream = if ((info.kind == PlayableMediaKind.Video || info.kind == PlayableMediaKind.Audio) && !directOriginalEligible) {
                     openProxyStream(client, detail, resolved, leased = leased)
                 } else {

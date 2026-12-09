@@ -104,8 +104,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.SingletonImageLoader
+import coil3.annotation.ExperimentalCoilApi
 import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
+import coil3.decode.BlackholeDecoder
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import com.github.panpf.zoomimage.CoilZoomAsyncImage
@@ -144,6 +146,7 @@ import io.github.nihildigit.pikpak.FileStat
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private const val KEY_ZOOM_STEP = 1.5f
@@ -209,8 +212,9 @@ fun ImageViewerSurface(
     val scope = rememberCoroutineScope()
     val prefetchedFullUrls = remember(images) { mutableStateMapOf<String, String>() }
 
-    // 停稳当前页后为前后各 1 张远程图片预热原图直链与磁盘缓存，翻页时无需再等接口返回与冷下载
+    // 停稳当前页后为前后各 1 张远程图片预热原图直链与磁盘缓存（仅写入磁盘不作位图解码），翻页时无需再等接口返回与冷下载
     LaunchedEffect(pager.settledPage, images, services, platform, context) {
+        delay(120L)
         val current = pager.settledPage
         val targets = listOf(current + 1, current - 1)
             .distinct()
@@ -219,23 +223,28 @@ fun ImageViewerSurface(
         val loader = SingletonImageLoader.get(context)
         for (adjacent in targets) {
             val id = adjacent.id
-            if (id.isEmpty() || LocalLocation.isLocal(id) || id in prefetchedFullUrls) continue
+            if (id.isEmpty() || LocalLocation.isLocal(id) || LeasedFile.isLeased(id) || id in prefetchedFullUrls) continue
             val hasLocalHint = adjacent.params["local_path"]
                 ?.takeIf { it.isNotBlank() && platform.localFiles.exists(it) } != null
-            if (hasLocalHint) continue
+            val hasDownloaded = services.downloadManager.tasks.value.values.any {
+                it.fileId == id && it.status == DownloadStatus.COMPLETED && !it.isSegment &&
+                    it.destinationPath.let(platform.localFiles::exists)
+            }
+            if (hasLocalHint || hasDownloaded) continue
             launch {
                 val resolvedUrl = services.driveRepository.originalImageUrl(id)
                     ?: services.mediaRepository.fetchDownloadUrl(id).getOrNull()
                     ?: return@launch
                 prefetchedFullUrls[id] = resolvedUrl
                 val model = platform.resolveCoilModel(resolvedUrl)
-                loader.enqueue(
-                    ImageRequest.Builder(context)
-                        .data(model)
-                        .memoryCachePolicy(CachePolicy.DISABLED)
-                        .diskCachePolicy(CachePolicy.ENABLED)
-                        .build(),
-                )
+                @OptIn(ExperimentalCoilApi::class)
+                val request = ImageRequest.Builder(context)
+                    .data(model)
+                    .memoryCachePolicy(CachePolicy.DISABLED)
+                    .diskCachePolicy(CachePolicy.ENABLED)
+                    .decoderFactory(BlackholeDecoder.Factory())
+                    .build()
+                loader.enqueue(request)
             }
         }
     }

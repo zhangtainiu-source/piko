@@ -96,7 +96,6 @@ import platform.CoreMedia.CMTimeMake
 import platform.CoreMedia.CMTimeMakeWithSeconds
 import platform.CoreMedia.CMTimeRangeGetEnd
 import platform.CoreMedia.kCMTimePositiveInfinity
-import platform.CoreMedia.kCMTimeZero
 import platform.Foundation.NSLocale
 import platform.Foundation.NSError
 import platform.Foundation.NSNotificationCenter
@@ -419,10 +418,11 @@ internal class IosPlaybackBackend(
             val mySeek = ++seekTicket
             isSeeking = true
             val cmTarget = CMTimeMake(value = seekTarget, timescale = 1_000)
+            val tolerance = CMTimeMakeWithSeconds(SEEK_TOLERANCE_SECONDS, PREFERRED_TIMESCALE)
             player.seekToTime(
                 cmTarget,
-                toleranceBefore = kCMTimeZero.readValue(),
-                toleranceAfter = kCMTimeZero.readValue(),
+                toleranceBefore = tolerance,
+                toleranceAfter = tolerance,
             ) { _ ->
                 onMain {
                     if (released || ticket != openTicket || mySeek != seekTicket || currentItem !== item) return@onMain
@@ -579,17 +579,20 @@ internal class IosPlaybackBackend(
         val item = currentItem ?: return
         val durSec = CMTimeGetSeconds(item.duration)
         if (durSec.isFinite() && durSec > 0.0) {
-            durationMillis = (durSec * 1_000.0).roundToLong()
+            val nextDur = (durSec * 1_000.0).roundToLong()
+            if (durationMillis != nextDur) durationMillis = nextDur
         }
         val posSec = CMTimeGetSeconds(item.currentTime())
         if (!isSeeking && posSec.isFinite() && posSec >= 0.0) {
             val posMs = (posSec * 1_000.0).roundToLong()
-            positionMillis = if (durationMillis > 0L) posMs.coerceAtMost(durationMillis) else posMs
+            val clampedPos = if (durationMillis > 0L) posMs.coerceAtMost(durationMillis) else posMs
+            if (positionMillis != clampedPos) positionMillis = clampedPos
         }
         val loadedEndSec = loadedRangeEndSeconds(item)
         if (loadedEndSec != null) {
             val bufMs = (loadedEndSec * 1_000.0).roundToLong()
-            bufferedPositionMillis = if (durationMillis > 0L) bufMs.coerceAtMost(durationMillis) else bufMs
+            val clampedBuf = if (durationMillis > 0L) bufMs.coerceAtMost(durationMillis) else bufMs
+            if (bufferedPositionMillis != clampedBuf) bufferedPositionMillis = clampedBuf
         }
         if (rawVideoAspect == null) {
             resolveVideoAspect(item)?.let { resolved ->
@@ -629,6 +632,7 @@ internal class IosPlaybackBackend(
             item == null -> false
             isLoadingItem || isSeeking -> true
             !desiredPlaying -> false
+            isStalled -> true
             else -> player.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate
         }
     }
