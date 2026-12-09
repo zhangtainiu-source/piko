@@ -141,6 +141,7 @@ internal class DriveViewEvents(
     val onOpenTransfers: () -> Unit,
     val onPickFiles: () -> Unit,
     val onPickFolder: () -> Unit,
+    val onPickPhotos: (() -> Unit)? = null,
     val onOpenLink: (String) -> Unit,
     val onOpenAddLink: () -> Unit,
     val onOpenMobileGoToPath: () -> Unit,
@@ -409,6 +410,7 @@ fun DriveScreen(
     val latestActiveFolder by rememberUpdatedState(activeFolder)
     val pickFiles = platform.uploadPicker.rememberFilesLauncher { viewModel.upload(UploadSelection(files = it), latestActiveFolder) }
     val pickFolder = platform.uploadPicker.rememberFolderLauncher { viewModel.upload(UploadSelection(folders = listOf(it)), latestActiveFolder) }
+    val pickPhotos = platform.uploadPicker.rememberPhotosLauncher { viewModel.upload(UploadSelection(files = it), latestActiveFolder) }
     val pickLocalFolder = platform.rememberLocalFolderLauncher { path, name -> viewModel.completeLocalMount(path, name) }
     val mountAction = pickLocalFolder?.let { launch ->
         SheetAction(Icons.Outlined.Storage, tr("挂载本地文件夹", "Mount local folder", "ローカルフォルダーをマウント", "로컬 폴더 마운트", "掛載本機資料夾"), {
@@ -572,6 +574,7 @@ fun DriveScreen(
         onOpenTransfers = openTransfers,
         onPickFiles = { pickFiles() },
         onPickFolder = { pickFolder() },
+        onPickPhotos = pickPhotos,
         onOpenLink = ::openLink,
         onOpenAddLink = ::openAddLink,
         onOpenMobileGoToPath = viewModel::openMobileGoToPath,

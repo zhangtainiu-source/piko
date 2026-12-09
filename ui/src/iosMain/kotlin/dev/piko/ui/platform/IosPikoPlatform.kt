@@ -36,6 +36,8 @@ import dev.piko.ui.audio.synthesizeShineOnTonePcm16Cached
 import dev.piko.ui.audio.wrapPcm16MonoAsWav
 import dev.piko.ui.i18n.syncPlatformResourceLocale
 import dev.piko.ui.ios.IosHostBridge
+import dev.piko.ui.ios.IosPhotoPickCompletion
+import dev.piko.ui.ios.IosPhotoPickerBridge
 import dev.piko.ui.screens.clips.BackdropBlurKernel
 import dev.piko.ui.theme.MotionStyle
 import dev.piko.ui.theme.PikoMotionScale
@@ -95,6 +97,7 @@ import platform.Foundation.NSNotificationCenter
 import platform.Foundation.create
 import platform.Foundation.NSNumber
 import platform.Foundation.NSOperationQueue
+import platform.Foundation.NSTemporaryDirectory
 import platform.Foundation.NSURL
 import platform.Network.nw_interface_type_cellular
 import platform.Network.nw_interface_type_wifi
@@ -353,6 +356,58 @@ class IosPikoPlatform(
                 delegate.directories = directories
                 delegate.limitBytes = uploadImportLimitBytes
                 delegate.totalLimitBytes = uploadImportLimitBytes * folderImportFiles
+            }
+        }
+
+        @Composable
+        override fun rememberPhotosLauncher(onPicked: (List<String>) -> Unit): (() -> Unit)? {
+            if (!IosPhotoPickerBridge.isAvailable) return null
+            val scope = rememberCoroutineScope()
+            return remember(onPicked) {
+                presentPhotos@{
+                    val host = IosHostBridge.topViewController() ?: return@presentPhotos
+                    val picker = IosPhotoPickerBridge.currentDelegate() ?: return@presentPhotos
+                    picker.presentPhotoPicker(
+                        host = host,
+                        completion = object : IosPhotoPickCompletion {
+                            override fun onCompleted(filePaths: List<String>, failedCount: Int) {
+                                if (filePaths.isEmpty()) {
+                                    if (failedCount > 0) {
+                                        presentPlatformAlert(
+                                            tr("无法读取所选照片或视频", "Unable to read selected photos or videos", "選択した写真または動画を読み込めません", "선택한 사진 또는 동영상을 읽을 수 없습니다", "無法讀取所選照片或影片"),
+                                        )
+                                    }
+                                    return
+                                }
+                                scope.launch {
+                                    val imported = mutableListOf<String>()
+                                    var failed = failedCount
+                                    for (path in filePaths) {
+                                        val uri = try {
+                                            importIosUploadDocument(directories, NSURL.fileURLWithPath(path), uploadImportLimitBytes)
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (e: Throwable) {
+                                            failed++
+                                            PikoLog.w("Upload", "Failed to import selected iOS photo/video (limitBytes=$uploadImportLimitBytes)", e)
+                                            null
+                                        } finally {
+                                            cleanupPickedPhotoTempDir(path)
+                                        }
+                                        if (uri != null) imported += uri
+                                    }
+                                    if (imported.isNotEmpty()) {
+                                        onPicked(imported)
+                                    } else if (failed > 0) {
+                                        presentPlatformAlert(
+                                            tr("无法导入所选照片或视频（可能超出大小限制或无法读取）", "Unable to import selected photos or videos; they may exceed the size limit or be unreadable", "選択した写真または動画を読み込めません（サイズ上限を超えているか読み取れません）", "선택한 사진 또는 동영상을 가져올 수 없습니다(크기 제한 초과 또는 읽기 불가)", "無法匯入所選照片或影片（可能超出大小限制或無法讀取）"),
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                    )
+                }
             }
         }
     }
@@ -841,6 +896,16 @@ private class IosFolderPickerDelegate(
             }
         }
         job.invokeOnCompletion { lease.release() }
+    }
+}
+
+private fun cleanupPickedPhotoTempDir(filePath: String) {
+    runCatching {
+        val tempRoot = SystemFileSystem.resolve(Path(NSTemporaryDirectory())).toString().trimEnd('/')
+        val parentDir = SystemFileSystem.resolve(Path(filePath)).parent?.toString() ?: return
+        if (tempRoot.isNotEmpty() && parentDir.startsWith("$tempRoot/piko-photo-pick/")) {
+            NSFileManager.defaultManager.removeItemAtPath(parentDir, error = null)
+        }
     }
 }
 

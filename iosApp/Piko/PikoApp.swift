@@ -25,6 +25,7 @@ struct PikoApp: App {
 
     init() {
         IosAiSubtitleBridge.shared.registerDecoder(decoder: IosNativeAiSubtitleDecoder())
+        IosPhotoPickerBridge.shared.registerPicker(picker: IosNativePhotoPicker())
     }
 
     var body: some Scene {

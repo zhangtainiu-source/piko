@@ -4,6 +4,7 @@ import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Article
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.CreateNewFolder
@@ -603,6 +604,7 @@ internal fun buildDriveBackgroundActions(
     onNewFolder: () -> Unit,
     onPickFiles: () -> Unit,
     onPickFolder: () -> Unit,
+    onPickPhotos: (() -> Unit)? = null,
     onOpenAddLink: () -> Unit,
     onSelectAll: () -> Unit,
     onLibraryConfirm: (LibraryConfirm) -> Unit,
@@ -657,6 +659,7 @@ internal fun buildDriveBackgroundActions(
         if (place != CommandPlace.VIRTUAL_FOLDER) {
             add(SheetAction(Icons.Outlined.CreateNewFolder, tr("新建文件夹", "New folder", "新規フォルダー", "새 폴더", "新增資料夾"), onNewFolder, group = ActionGroup.Create))
             mountAction?.let(::add)
+            onPickPhotos?.let { add(SheetAction(Icons.Outlined.AddPhotoAlternate, tr("从相册上传", "Upload from Photos", "写真からアップロード", "사진에서 업로드", "從相簿上傳"), it, group = ActionGroup.Create)) }
             add(SheetAction(Icons.Outlined.UploadFile, tr("上传文件", "Upload files", "ファイルをアップロード", "파일 업로드", "上傳檔案"), onPickFiles, group = ActionGroup.Create))
             add(SheetAction(Icons.Outlined.DriveFolderUpload, tr("上传文件夹", "Upload folder", "フォルダーをアップロード", "폴더 업로드", "上傳資料夾"), onPickFolder, group = ActionGroup.Create))
             add(SheetAction(Icons.Outlined.Bolt, tr("添加链接", "Add link", "リンクを追加", "링크 추가", "新增連結"), onOpenAddLink, group = ActionGroup.Create))

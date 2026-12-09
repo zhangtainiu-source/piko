@@ -337,6 +337,10 @@ interface UploadPicker {
 
     @Composable
     fun rememberFolderLauncher(onPicked: (String) -> Unit): () -> Unit
+
+    /** 从系统相册多选图片与视频；不支持独立相册选择器的平台返回 null，界面自动隐藏该入口。 */
+    @Composable
+    fun rememberPhotosLauncher(onPicked: (List<String>) -> Unit): (() -> Unit)? = null
 }
 
 /**

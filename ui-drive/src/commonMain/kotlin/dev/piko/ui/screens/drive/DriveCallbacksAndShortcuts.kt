@@ -4,6 +4,7 @@ import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CreateNewFolder
@@ -256,6 +257,7 @@ internal fun DrivePaletteContribution(
     onNewFolder: () -> Unit,
     onPickFiles: () -> Unit,
     onPickFolder: () -> Unit,
+    onPickPhotos: (() -> Unit)? = null,
     onToggleFolderMap: () -> Unit,
     onEditAddress: () -> Unit,
     onFocusSearch: () -> Unit,
@@ -278,6 +280,9 @@ internal fun DrivePaletteContribution(
                 add(PaletteItem(tr("新建文件夹", "New folder", "新規フォルダー", "새 폴더", "新增資料夾"), Icons.Outlined.CreateNewFolder, tr("网盘", "Drive", "ドライブ", "드라이브", "雲端硬碟"), keywords = "new folder mkdir", run = onNewFolder))
                 mountAction?.let { action ->
                     add(PaletteItem(action.label, action.icon, tr("网盘", "Drive", "ドライブ", "드라이브", "雲端硬碟"), keywords = "mount local folder 挂载 本地 文件夹", run = action.onClick))
+                }
+                onPickPhotos?.let { pickPhotos ->
+                    add(PaletteItem(tr("从相册上传", "Upload from Photos", "写真からアップロード", "사진에서 업로드", "從相簿上傳"), Icons.Outlined.AddPhotoAlternate, tr("网盘", "Drive", "ドライブ", "드라이브", "雲端硬碟"), keywords = "upload photos image video 相册 上传", run = pickPhotos))
                 }
                 add(PaletteItem(tr("上传文件", "Upload files", "ファイルをアップロード", "파일 업로드", "上傳檔案"), Icons.Outlined.UploadFile, tr("网盘", "Drive", "ドライブ", "드라이브", "雲端硬碟"), keywords = "upload", run = onPickFiles))
                 add(PaletteItem(tr("上传文件夹", "Upload folder", "フォルダーをアップロード", "폴더 업로드", "上傳資料夾"), Icons.Outlined.DriveFolderUpload, tr("网盘", "Drive", "ドライブ", "드라이브", "雲端硬碟"), keywords = "upload folder", run = onPickFolder))

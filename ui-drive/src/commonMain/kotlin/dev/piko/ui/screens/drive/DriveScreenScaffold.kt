@@ -493,6 +493,7 @@ internal fun DriveScreenContent(
         onNewFolder = events.onRequestNewFolder,
         onPickFiles = events.onPickFiles,
         onPickFolder = events.onPickFolder,
+        onPickPhotos = events.onPickPhotos,
         onToggleFolderMap = folderMap::toggle,
         onEditAddress = ::editAddress,
         onFocusSearch = { searchFocusRequests++ },
@@ -632,6 +633,7 @@ internal fun DriveScreenContent(
                             onNewFolder = events.onRequestNewFolder,
                             onPickFiles = events.onPickFiles,
                             onPickFolder = events.onPickFolder,
+                            onPickPhotos = events.onPickPhotos,
                             onSelectAll = ::selectAllDisplayed,
                             onFindDuplicates = { findDuplicates(activeFolder) },
                             onCanonicalNaming = { events.onRequestCanonicalFolder(activeFolder) },
@@ -699,6 +701,7 @@ internal fun DriveScreenContent(
                             onOpenAddLink = events.onOpenAddLink,
                             onNewFolder = events.onRequestNewFolder,
                             onPickFiles = events.onPickFiles,
+                            onPickPhotos = events.onPickPhotos,
                         )
                     }
                 },
@@ -788,6 +791,7 @@ internal fun DriveScreenContent(
                                 onNewFolder = events.onRequestNewFolder,
                                 onPickFiles = events.onPickFiles,
                                 onPickFolder = events.onPickFolder,
+                                onPickPhotos = events.onPickPhotos,
                                 onOpenAddLink = events.onOpenAddLink,
                                 onSelectAll = ::selectAllDisplayed,
                                 onLibraryConfirm = events.onRequestLibraryConfirm,
