@@ -47,8 +47,19 @@ class ArchiveRepository(
             val gcid = file.hash.ifEmpty { current.getFile(file.id).hash }
             check(gcid.isNotEmpty()) { tr("文件正在校验，请稍后重试", "File verification in progress. Try again later", "ファイルを検証中です。しばらくしてから再試行してください", "파일을 확인 중입니다. 잠시 후 다시 시도해 주세요", "檔案正在驗證，請稍後重試") }
             // 先列一层再提交。解压接口对从没解析过的加密包照单全收，要等任务失败才知道缺密码
-            // （2026-09-25 实测，新传的 ZipCrypto 包连提交两次都是如此）；列目录则当场报缺密码或密码错误
-            current.listArchive(file.id, gcid, password = password)
+            // （2026-09-25 实测，新传的 ZipCrypto 包连提交两次都是如此）；列目录则当场报缺密码或密码错误。
+            // 对于 ISO 或部分归档格式，listArchive 可能不支持并返回非密码错误，此时记录日志并回退直接提交 decompressArchive，
+            // 由服务端解压接口决定是否支持或返回权威错误。
+            try {
+                current.listArchive(file.id, gcid, password = password)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ArchivePasswordException) {
+                throw e
+            } catch (e: PikPakException) {
+                if (e.httpStatus == 401) throw e
+                PikoLog.d(TAG, "Archive list preflight skipped for ${file.id} (${e.errorMessage}): ${e.errorDescription ?: e.message}")
+            }
             current.decompressArchive(file.id, gcid, toParentId = null, password = password, paths = paths)
         }
     }
@@ -146,7 +157,25 @@ class ArchiveRepository(
     }
 }
 
-private val ARCHIVE_EXTENSIONS = setOf("zip", "rar", "7z")
+private val ARCHIVE_EXTENSIONS = setOf(
+    "zip", "rar", "7z", "iso",
+    "tar", "gz", "tgz", "bz2", "tbz2", "xz", "txz", "cab", "z", "lzma",
+)
+
+private val ARCHIVE_MIME_TYPES = setOf(
+    "application/zip",
+    "application/x-zip-compressed",
+    "application/x-rar-compressed",
+    "application/vnd.rar",
+    "application/x-7z-compressed",
+    "application/x-iso9660-image",
+    "application/x-tar",
+    "application/gzip",
+    "application/x-gzip",
+    "application/x-bzip2",
+    "application/x-xz",
+    "application/vnd.ms-cab-compressed",
+)
 
 private val VOLUME_PATTERNS = listOf(
     // 新式 RAR 分卷：name.part1.rar、name.part01.rar
@@ -166,14 +195,17 @@ private val VOLUME_PATTERNS = listOf(
 fun isArchiveVolume(name: String): Boolean = VOLUME_PATTERNS.any { it.containsMatchIn(name) }
 
 /**
- * 能交给服务端解压的压缩包：单文件的 zip、rar、7z。tar 不认：服务端读不了 packFolder 产出的
- * tar（HTTP 500），其他来源的 tar 也未验证。
+ * 能交给服务端云端解压的归档与镜像文件（参考 PikPak 官方客户端支持的 zip/rar/7z/iso/tar/gz/bz2/xz 等）。
+ * 排除各分卷文件名；若服务端未实际支持其中某格式，由服务端直接返回错误信息并原样提示。
  */
 fun isExtractableArchive(name: String): Boolean =
     name.substringAfterLast('.', "").lowercase() in ARCHIVE_EXTENSIONS && !isArchiveVolume(name)
 
-/** 上传中的不算：内容还不完整，解压服务回 file not complete。 */
-val FileStat.isExtractableArchive: Boolean get() = !isFolder && !isUploading && isExtractableArchive(name)
+/** 上传中的不算：内容还不完整，解压服务回 file not complete。除扩展名外同时结合服务端 MIME 类型判断。 */
+val FileStat.isExtractableArchive: Boolean
+    get() = !isFolder && !isUploading && !isArchiveVolume(name) && (
+        isExtractableArchive(name) || mimeType.lowercase() in ARCHIVE_MIME_TYPES
+        )
 
 /** 解压入口对它照样给出，点了说明为什么不行：只是隐藏的话，用户找不到原因。 */
 val FileStat.isArchiveVolume: Boolean get() = !isFolder && isArchiveVolume(name)

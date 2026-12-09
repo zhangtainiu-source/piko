@@ -18,7 +18,7 @@ object PikoErrorMapper {
 
     fun reason(code: String?): String? = when (code) {
         "NEED_MORE_QUOTA" -> tr("解压额度不足", "Extraction quota exceeded", "解凍の利用枠が不足しています", "압축 해제 할당량이 부족합니다", "解壓縮額度不足")
-        "INVALID_FILE_FORMAT" -> invalidArchive
+        "INVALID_FILE_FORMAT", "E_INVALID_FORMAT" -> invalidArchive
         "file_duplicated_name" -> tr("目标位置已有同名文件", "A file with the same name already exists at the destination", "保存先に同じ名前のファイルがあります", "대상 위치에 같은 이름의 파일이 있습니다", "目標位置已有同名檔案")
         "file_restore_own" -> tr("无法转存自己发布的分享", "You cannot save your own share link", "自分の共有リンクは保存できません", "자신의 공유 링크는 저장할 수 없습니다", "無法轉存自己發布的分享")
         "file_in_recycle_bin" -> tr("文件在回收站中", "The item is in the trash", "項目はゴミ箱にあります", "항목이 휴지통에 있습니다", "檔案位於資源回收筒中")
@@ -46,28 +46,50 @@ object PikoErrorMapper {
         else -> tr("未知错误", "Unknown error", "不明なエラー", "알 수 없는 오류", "未知錯誤")
     }
 
-    fun archive(error: Throwable): String = when (error) {
-        is PikPakException -> reason(error.errorMessage) ?: message(error)
-        is IllegalStateException -> error.message ?: tr("未知错误", "Unknown error", "不明なエラー", "알 수 없는 오류", "未知錯誤")
-        else -> tr("网络异常", "Network error", "ネットワークエラー", "네트워크 오류", "網路異常")
+    /** 保留服务端返回的原始错误描述与错误码，便于原样提示用户排查失败原因。 */
+    private fun rawServerError(code: String?, description: String?): String? {
+        val cleanCode = code?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanDesc = description?.trim()?.takeIf { it.isNotEmpty() }
+        return when {
+            cleanDesc != null && cleanCode != null && !cleanDesc.equals(cleanCode, ignoreCase = true) ->
+                "$cleanDesc ($cleanCode)"
+            cleanDesc != null -> cleanDesc
+            cleanCode != null -> cleanCode
+            else -> null
+        }
     }
 
-    fun archiveReason(code: String?, description: String): String = reason(code) ?: if (code.isNullOrBlank() && description.isBlank()) {
-        tr(
-            "服务端未返回具体原因",
-            "No details returned by server",
-            "サーバーから詳細が返されませんでした",
-            "서버에서 세부 정보를 반환하지 않았습니다",
-            "伺服器未傳回具體原因",
-        )
-    } else {
-        tr(
-            "服务端处理失败，请稍后重试",
-            "Server processing failed. Please try again later",
-            "サーバーでの処理に失敗しました。しばらくしてから再試行してください",
-            "서버 처리에 실패했습니다. 잠시 후 다시 시도해 주세요",
-            "伺服器處理失敗，請稍後重試",
-        )
+    fun archive(error: Throwable): String = when (error) {
+        is PikPakException -> {
+            val mapped = reason(error.errorMessage)
+            val raw = rawServerError(error.errorMessage, error.errorDescription)
+            when {
+                mapped != null && raw != null -> "$mapped ($raw)"
+                mapped != null -> mapped
+                raw != null -> raw
+                else -> message(error)
+            }
+        }
+        is IllegalStateException -> error.message ?: tr("未知错误", "Unknown error", "不明なエラー", "알 수 없는 오류", "未知錯誤")
+        is IOException -> tr("网络异常", "Network error", "ネットワークエラー", "네트워크 오류", "網路異常")
+        else -> error.message?.takeIf { it.isNotBlank() } ?: tr("未知错误", "Unknown error", "不明なエラー", "알 수 없는 오류", "未知錯誤")
+    }
+
+    fun archiveReason(code: String?, description: String): String {
+        val mapped = reason(code)
+        val raw = rawServerError(code, description)
+        return when {
+            mapped != null && raw != null -> "$mapped ($raw)"
+            mapped != null -> mapped
+            raw != null -> raw
+            else -> tr(
+                "服务端未返回具体原因",
+                "No details returned by server",
+                "サーバーから詳細が返されませんでした",
+                "서버에서 세부 정보를 반환하지 않았습니다",
+                "伺服器未傳回具體原因",
+            )
+        }
     }
 
     fun failure(action: String, error: Throwable): String {

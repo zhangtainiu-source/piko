@@ -1,0 +1,265 @@
+name: Build Unsigned iOS IPA
+
+# Fork 友好的自动化构建工作流：
+# - 每次 push（或手动 workflow_dispatch）自动在标准 GitHub Hosted Runner 上运行，不依赖上游私有 runner，也无需配置 Apple 签名密钥；
+# - verify-android-and-tests 在 ubuntu-latest 验证解压相关单元测试与 Android Debug 编译不受影响；
+# - build-unsigned-ipa 在 14 GiB 物理内存的 macos-15-intel 上使用 G1GC 大堆完成 PikoKit 静态框架链接、Compose 资源聚合与无签名 Xcode archive，
+#   产出可直接用于 AltStore / SideStore / Sideloadly / TrollStore 等自签侧载的未签名 .ipa。
+
+on:
+  push:
+    branches: ['main', 'master']
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 版本号（CFBundleShortVersionString，留空默认 1.7.1）
+        type: string
+        default: '1.7.1'
+      version-code:
+        description: 构建号（CFBundleVersion，留空使用 github.run_number）
+        type: string
+        default: ''
+      configuration:
+        description: 构建配置
+        type: choice
+        options: [Release, Debug]
+        default: Release
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+jobs:
+  verify-android-and-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GRADLE_OPTS: '-Dorg.gradle.daemon=false'
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: gradle/actions/setup-gradle@v5
+
+      - name: Run archive tests and verify Android debug compilation
+        run: >-
+          ./gradlew :shared:desktopTest :ui-drive:desktopTest :app:compileDebugKotlin
+          --no-daemon --stacktrace
+
+      - name: Upload test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: android-and-test-reports-${{ github.run_number }}
+          path: |
+            shared/build/reports/tests/
+            ui-drive/build/reports/tests/
+            app/build/reports/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  build-unsigned-ipa:
+    runs-on: macos-15-intel
+    timeout-minutes: 150
+    env:
+      VERSION: ${{ inputs.version || '1.7.1' }}
+      VERSION_CODE: ${{ inputs.version-code || github.run_number }}
+      CONFIGURATION_NAME: ${{ inputs.configuration || 'Release' }}
+      GRADLE_OPTS: '-Dorg.gradle.daemon=false'
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Host memory, Xcode and Kotlin version
+        id: xcode-ver
+        shell: bash
+        run: |
+          echo "Physical RAM (MB): $(( $(sysctl -n hw.memsize) / 1024 / 1024 )), CPUs: $(sysctl -n hw.ncpu)"
+          xcodebuild -version
+          echo "iOS SDK: $(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "build=$(xcodebuild -version | awk '/Build version/ {print $3}')" >> "$GITHUB_OUTPUT"
+          echo "kotlin=$(sed -n 's/^kotlin *= *"\([^"]*\)".*/\1/p' gradle/libs.versions.toml)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Locate Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
+          if [ -d "$SDK" ]; then
+            {
+              echo "ANDROID_SDK_ROOT=$SDK"
+              echo "ANDROID_HOME=$SDK"
+            } >> "$GITHUB_ENV"
+            printf 'sdk.dir=%s\n' "$SDK" > local.properties
+          else
+            echo "Android SDK not present on runner; skipped because piko.enableAndroid=false"
+          fi
+
+      - name: Cache Kotlin/Native
+        uses: actions/cache@v5
+        with:
+          path: ~/.konan
+          key: konan-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode-ver.outputs.kotlin }}-${{ steps.xcode-ver.outputs.build }}-${{ hashFiles('gradle/libs.versions.toml', 'shared/src/nativeInterop/**') }}
+          restore-keys: |
+            konan-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode-ver.outputs.kotlin }}-${{ steps.xcode-ver.outputs.build }}-
+
+      - name: Configure native linker memory
+        shell: bash
+        run: |
+          python3 - <<'PYCODE'
+          import subprocess
+          from pathlib import Path
+
+          mem_mb = int(subprocess.check_output(["sysctl", "-n", "hw.memsize"]).strip()) // (1024 * 1024)
+          gradle_heap_mb = max(8192, min(11264, mem_mb - 3072))
+          print(f"Detected {mem_mb} MiB RAM -> assigning -Xmx{gradle_heap_mb}m (G1GC) to in-process Gradle/K2Native JVM")
+
+          path = Path("gradle.properties")
+          text = path.read_text()
+          overrides = {
+              "org.gradle.jvmargs": f"-Xmx{gradle_heap_mb}m -XX:MaxMetaspaceSize=1024m -XX:+UseG1GC -Dfile.encoding=UTF-8",
+              "kotlin.daemon.jvmargs": "-Xmx1536m -XX:MaxMetaspaceSize=512m -XX:+UseG1GC",
+              "piko.enableAndroid": "false",
+              "piko.enableIos": "true",
+              "org.gradle.workers.max": "1",
+              "org.gradle.caching": "true",
+              "org.gradle.configuration-cache": "false",
+          }
+          lines = [line for line in text.splitlines() if line.split("=", 1)[0] not in overrides]
+          lines.extend(f"{key}={value}" for key, value in overrides.items())
+          path.write_text("\n".join(lines) + "\n")
+          PYCODE
+
+      - uses: gradle/actions/setup-gradle@v5
+
+      - name: Link PikoKit framework and sync Compose resources
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          CONFIG_LOWER="$(printf '%s' "$CONFIGURATION_NAME" | tr '[:upper:]' '[:lower:]')"
+          STAGE_DIR="$RUNNER_TEMP/prelinked-stage"
+          rm -rf "$STAGE_DIR"
+          mkdir -p "$STAGE_DIR/app"
+          (
+            while true; do
+              sleep 60
+              echo "[heartbeat $(date -u +%H:%M:%SZ)] swap: $(sysctl -n vm.swapusage 2>/dev/null || echo n/a)"
+            done
+          ) &
+          HEARTBEAT_PID=$!
+          trap 'kill "$HEARTBEAT_PID" 2>/dev/null || true' EXIT
+
+          PLATFORM_NAME=iphoneos \
+          ARCHS=arm64 \
+          BUILT_PRODUCTS_DIR="$STAGE_DIR" \
+          UNLOCALIZED_RESOURCES_FOLDER_PATH="app" \
+          ./gradlew ":ui:link${CONFIGURATION_NAME}FrameworkIosArm64" :ui:syncComposeResourcesForIos \
+            --no-daemon --max-workers=1 --console=plain --stacktrace 2>&1 | tee "$RUNNER_TEMP/kotlin-link.log"
+
+          FRAMEWORK_DIR="ui/build/bin/iosArm64/${CONFIG_LOWER}Framework/PikoKit.framework"
+          test -f "$FRAMEWORK_DIR/PikoKit"
+          test -d "$STAGE_DIR/app/compose-resources"
+
+          cd iosApp
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen generate
+          ls -d Piko.xcodeproj
+          SDK_NAME="$(xcodebuild -project Piko.xcodeproj -scheme Piko -configuration "$CONFIGURATION_NAME" -destination "generic/platform=iOS" -showBuildSettings | awk -F ' = ' '$1 ~ /^[[:space:]]*SDK_NAME$/ {print $2; exit}')"
+          test -n "$SDK_NAME"
+          echo "Resolved Xcode SDK_NAME=$SDK_NAME"
+          cd "$GITHUB_WORKSPACE"
+
+          XCODE_FW_DIR="ui/build/xcode-frameworks/$CONFIGURATION_NAME/$SDK_NAME"
+          rm -rf "$XCODE_FW_DIR" ui/build/prelinked-compose-resources
+          mkdir -p "$XCODE_FW_DIR" ui/build/prelinked-compose-resources
+          cp -R "$FRAMEWORK_DIR" "$XCODE_FW_DIR/PikoKit.framework"
+          cp -R "$STAGE_DIR/app/compose-resources" "ui/build/prelinked-compose-resources/compose-resources"
+          test -f "$XCODE_FW_DIR/PikoKit.framework/PikoKit"
+          test -d "ui/build/prelinked-compose-resources/compose-resources"
+
+      - name: Archive unsigned app
+        working-directory: iosApp
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild archive \
+            -project Piko.xcodeproj \
+            -scheme Piko \
+            -configuration "$CONFIGURATION_NAME" \
+            -destination "generic/platform=iOS" \
+            -archivePath "$RUNNER_TEMP/Piko-unsigned.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY= \
+            "MARKETING_VERSION=$VERSION" \
+            "CURRENT_PROJECT_VERSION=$VERSION_CODE" \
+            "PIKO_BUNDLE_ID=dev.piko.pikpak.ios" \
+            "PIKO_SKIP_KOTLIN_BUILD=YES" \
+            2>&1 | tee "$RUNNER_TEMP/archive-unsigned.log"
+
+      - name: Package and verify unsigned IPA
+        id: package
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          OUT="dist/piko-ios-arm64-${VERSION}-unsigned.ipa"
+          APP="$RUNNER_TEMP/Piko-unsigned.xcarchive/Products/Applications/Piko.app"
+          test -f "$APP/Piko"
+          rm -rf "$RUNNER_TEMP/unsigned"
+          mkdir -p "$RUNNER_TEMP/unsigned/Payload"
+          cp -R "$APP" "$RUNNER_TEMP/unsigned/Payload/"
+          (cd "$RUNNER_TEMP/unsigned" && zip -qry "$GITHUB_WORKSPACE/$OUT" Payload)
+          test -s "$OUT"
+          unzip -l "$OUT" "Payload/Piko.app/Piko" > /dev/null
+          unzip -l "$OUT" "Payload/Piko.app/compose-resources/*" > /dev/null
+          unzip -l "$OUT" "Payload/Piko.app/silero_vad_v5_16k.fp16" > /dev/null
+          unzip -p "$OUT" "Payload/Piko.app/Info.plist" > "$RUNNER_TEMP/ipa-Info.plist"
+          echo "DTSDKName=$(plutil -extract DTSDKName raw "$RUNNER_TEMP/ipa-Info.plist")"
+          test "$(plutil -extract MinimumOSVersion raw "$RUNNER_TEMP/ipa-Info.plist")" = "15.0"
+          test "$(plutil -extract CFBundleShortVersionString raw "$RUNNER_TEMP/ipa-Info.plist")" = "$VERSION"
+          ls -lh dist
+          echo "ipa_path=$OUT" >> "$GITHUB_OUTPUT"
+          echo "ipa_name=piko-ios-arm64-${VERSION}-unsigned.ipa" >> "$GITHUB_OUTPUT"
+
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: ios-unsigned-build-logs-${{ github.run_number }}
+          path: |
+            ${{ runner.temp }}/*.log
+            shared/build/reports/**
+            ui-core/build/reports/**
+            ui-*/build/reports/**
+            ui/build/reports/**
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ steps.package.outputs.ipa_name }}
+          path: ${{ steps.package.outputs.ipa_path }}
+          archive: false
+          if-no-files-found: error
+          retention-days: 7

@@ -11,9 +11,20 @@ import io.github.nihildigit.pikpak.InMemorySessionStore
 import io.github.nihildigit.pikpak.PikPakClient
 import io.github.nihildigit.pikpak.RateLimiter
 import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.MockRequestHandleScope
+import io.ktor.client.engine.mock.respond
 import io.ktor.client.plugins.HttpSend
 import io.ktor.client.plugins.plugin
+import io.ktor.client.request.HttpRequestData
+import io.ktor.client.request.HttpResponseData
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.OutgoingContent
+import io.ktor.http.content.TextContent
 import io.ktor.http.encodedPath
+import io.ktor.http.headersOf
+import io.ktor.utils.io.ByteReadChannel
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.test.Test
@@ -84,6 +95,26 @@ class ArchiveResultsSmokeTest {
         assertIs<ActionAvailability.Available>(commands.startAvailability(listOf(file)))
     }
 
+    private fun delegatingHttpClient(
+        server: FakePikPakServer,
+        override: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData?,
+    ): HttpClient {
+        val delegate = server.engine.config.requestHandlers.single()
+        return HttpClient(MockEngine { request -> override(request) ?: delegate(request) })
+    }
+
+    private fun OutgoingContent.bodyText(): String = when (this) {
+        is TextContent -> text
+        is OutgoingContent.ByteArrayContent -> bytes().decodeToString()
+        else -> ""
+    }
+
+    private fun MockRequestHandleScope.jsonResponse(body: String): HttpResponseData = respond(
+        content = ByteReadChannel(body),
+        status = HttpStatusCode.OK,
+        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+    )
+
     @Test
     fun `a lost submission response finishes as failed without blocking`() = smoke { scope ->
         val server = FakePikPakServer()
@@ -105,5 +136,85 @@ class ArchiveResultsSmokeTest {
         assertEquals(ArchiveCompletion.FAILED, assertIs<ArchiveJobStatus.Finished>(record.status).outcome)
         assertIs<ActionAvailability.Available>(ArchiveCommands(session).startAvailability(listOf(file)))
         assertTrue(session.jobs.isEmpty())
+    }
+
+    @Test
+    fun `iso archive extracts and refreshes directory`() = smoke { scope ->
+        val server = FakePikPakServer()
+        val archive = server.addArchive("movie.iso", mapOf("BDMV/index.bdmv" to byteArrayOf(1)))
+        val provider = server.provider()
+        val prefs = MemoryPreferences()
+        val drive = PikoDriveRepository(provider, prefs)
+        val session = ArchiveExtractSession(provider, drive, ArchivePasswordVault(provider, MemorySessionStore(), prefs), scope, 1.milliseconds)
+        val file = drive.listAllFiles("").getOrThrow().single { it.id == archive.node.id }
+
+        session.extract(listOf(file))
+        awaitUntil("ISO 解压完成") { session.completedJobs.size == 1 }
+        val finished = assertIs<ArchiveJobStatus.Finished>(session.completedJobs.single().status)
+        assertEquals(ArchiveCompletion.SUCCEEDED, finished.outcome)
+        val refreshed = drive.listAllFiles("").getOrThrow()
+        assertTrue(refreshed.any { it.isFolder && it.name == "movie" })
+    }
+
+    @Test
+    fun `listArchive non-password failure falls back to decompressArchive`() = smoke { scope ->
+        val server = FakePikPakServer()
+        val archive = server.addArchive("disc.iso", mapOf("video.ts" to byteArrayOf(1)))
+        val http = delegatingHttpClient(server) { request ->
+            if (request.url.encodedPath.endsWith("/decompress/v1/list")) {
+                jsonResponse("""{"status":"UNSUPPORTED_LIST","status_text":"list not supported"}""")
+            } else {
+                null
+            }
+        }
+        val provider = server.provider(client(http))
+        val prefs = MemoryPreferences()
+        val drive = PikoDriveRepository(provider, prefs)
+        val session = ArchiveExtractSession(provider, drive, ArchivePasswordVault(provider, MemorySessionStore(), prefs), scope, 1.milliseconds)
+        val file = drive.listAllFiles("").getOrThrow().single { it.id == archive.node.id }
+
+        session.extract(listOf(file))
+        awaitUntil("回退直接提交解压并完成") { session.completedJobs.size == 1 }
+        val finished = assertIs<ArchiveJobStatus.Finished>(session.completedJobs.single().status)
+        assertEquals(ArchiveCompletion.SUCCEEDED, finished.outcome)
+        assertEquals(1, server.decompressCalls.get())
+    }
+
+    @Test
+    fun `server error code and description are surfaced verbatim on failure`() = smoke { scope ->
+        val server = FakePikPakServer()
+        val archiveA = server.addArchive("too-big.zip", mapOf("a.txt" to byteArrayOf(1)))
+        val archiveB = server.addArchive("broken.iso", mapOf("b.txt" to byteArrayOf(2)))
+        val http = delegatingHttpClient(server) { request ->
+            val path = request.url.encodedPath
+            when {
+                path.endsWith("/decompress/v1/decompress") && request.body.bodyText().contains(archiveA.node.id) ->
+                    jsonResponse("""{"status":"E_CUSTOM_SERVER_ERR","status_text":"archive size limit exceeded"}""")
+                path.endsWith("/decompress/v1/progress") && server.decompressCalls.get() >= 1 &&
+                    request.url.parameters["task_id"]?.isNotEmpty() == true ->
+                    jsonResponse("""{"progress":0,"phase":"PHASE_TYPE_ERROR","file_id":"","error_description":"corrupted header at offset 42"}""")
+                else -> null
+            }
+        }
+        val provider = server.provider(client(http))
+        val prefs = MemoryPreferences()
+        val drive = PikoDriveRepository(provider, prefs)
+        val session = ArchiveExtractSession(provider, drive, ArchivePasswordVault(provider, MemorySessionStore(), prefs), scope, 1.milliseconds)
+        val files = drive.listAllFiles("").getOrThrow()
+        val fileA = files.single { it.id == archiveA.node.id }
+        val fileB = files.single { it.id == archiveB.node.id }
+
+        session.extract(listOf(fileA))
+        awaitUntil("提交失败原样透出服务端错误") { session.completedJobs.size == 1 }
+        val finishedA = assertIs<ArchiveJobStatus.Finished>(session.completedJobs[0].status)
+        assertEquals(ArchiveCompletion.FAILED, finishedA.outcome)
+        assertTrue(finishedA.message.contains("archive size limit exceeded"), finishedA.message)
+        assertTrue(finishedA.message.contains("E_CUSTOM_SERVER_ERR"), finishedA.message)
+
+        session.extract(listOf(fileB))
+        awaitUntil("进度失败原样透出 error_description") { session.completedJobs.size == 2 }
+        val finishedB = assertIs<ArchiveJobStatus.Finished>(session.completedJobs[1].status)
+        assertEquals(ArchiveCompletion.FAILED, finishedB.outcome)
+        assertTrue(finishedB.message.contains("corrupted header at offset 42"), finishedB.message)
     }
 }

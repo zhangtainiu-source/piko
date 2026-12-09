@@ -414,12 +414,6 @@ class ArchiveExtractSession(
                         )
                         update(job.id) { it.copy(status = ArchiveJobStatus.NeedsPassword(incorrect = job.password.isNotEmpty()), remoteTaskId = null) }
                         jobs.firstOrNull { it.id == job.id }?.let { persistExtractJob(it, WorkJobStatus.IN_PROGRESS) }
-                    } else if (cause == ArchiveRepository.INVALID_FORMAT) {
-                        finish(
-                            job = job,
-                            message = tr("${job.file.name} 解压失败：$INVALID_FORMAT_REASON", "Failed to extract ${job.file.name}: $INVALID_FORMAT_REASON", "${job.file.name} の解凍に失敗しました：$INVALID_FORMAT_REASON", "${job.file.name} 압축 해제 실패: $INVALID_FORMAT_REASON", "${job.file.name} 解壓縮失敗：$INVALID_FORMAT_REASON"),
-                            logMessage = "Archive extraction failed for ${logFile(job.file.id, job.file.name)} (job=${job.id}, task=$taskId, cause=$cause, detail=${progress.errorDescription.ifBlank { "none" }})",
-                        )
                     } else {
                         val reason = dev.piko.shared.notice.PikoErrorMapper.archiveReason(cause, progress.errorDescription)
                         finish(
@@ -566,8 +560,5 @@ class ArchiveExtractSession(
 
 /** 服务端给的 expires_in 当作下次查询的间隔：进行中是 1 到 2 秒。异常值收在 1 到 5 秒之间。 */
 private fun pollDelay(expiresIn: Int): Duration = expiresIn.coerceIn(1, 5).seconds
-
-// 服务端对损坏的包与分卷给的是同一个结果，分不出来，两种都说
-private val INVALID_FORMAT_REASON: String get() = dev.piko.shared.notice.PikoErrorMapper.invalidArchive
 
 private fun failureReason(err: Throwable): String = dev.piko.shared.notice.PikoErrorMapper.archive(err)

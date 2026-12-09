@@ -14,7 +14,10 @@ private val AUDIO_EXTENSIONS = setOf(
     "mp3", "flac", "wav", "m4a", "aac", "ogg", "opus", "ape", "mka",
     "wma", "aiff", "alac", "wv", "dsf", "dff", "tta", "ac3", "dts",
 )
-private val ARCHIVE_EXTENSIONS = setOf("zip", "rar", "7z", "tar", "gz", "xz", "bz2")
+private val ARCHIVE_EXTENSIONS = setOf(
+    "zip", "rar", "7z", "iso",
+    "tar", "gz", "tgz", "bz2", "tbz2", "xz", "txz", "cab", "z", "lzma",
+)
 // 种子里常夹带字幕，单列一类，不与 nfo、txt 一起算作文档
 private val SUBTITLE_EXTENSIONS = setOf("srt", "ass", "ssa", "vtt", "sub", "sup", "idx", "smi", "sami")
 private val MARKDOWN_EXTENSIONS = setOf("md", "markdown", "mdown", "mkd")
