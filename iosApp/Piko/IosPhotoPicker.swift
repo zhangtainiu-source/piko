@@ -68,7 +68,7 @@ private final class PhotoPickSession: NSObject, PHPickerViewControllerDelegate, 
 
         for (index, result) in results.enumerated() {
             let provider = result.itemProvider
-            let typeId = preferredTypeIdentifier(for: provider)
+            let typeId = Self.preferredTypeIdentifier(for: provider)
             group.enter()
             provider.loadFileRepresentation(forTypeIdentifier: typeId) { sourceUrl, _ in
                 defer { group.leave() }
@@ -81,7 +81,7 @@ private final class PhotoPickSession: NSObject, PHPickerViewControllerDelegate, 
                 let itemDir = tempBase.appendingPathComponent("\(index)", isDirectory: true)
                 do {
                     try FileManager.default.createDirectory(at: itemDir, withIntermediateDirectories: true)
-                    let fileName = resolvedFileName(suggestedName: provider.suggestedName, sourceUrl: sourceUrl)
+                    let fileName = Self.resolvedFileName(suggestedName: provider.suggestedName, sourceUrl: sourceUrl)
                     let destUrl = itemDir.appendingPathComponent(fileName)
                     if FileManager.default.fileExists(atPath: destUrl.path) {
                         try FileManager.default.removeItem(at: destUrl)
@@ -106,7 +106,7 @@ private final class PhotoPickSession: NSObject, PHPickerViewControllerDelegate, 
         }
     }
 
-    private func preferredTypeIdentifier(for provider: NSItemProvider) -> String {
+    private static func preferredTypeIdentifier(for provider: NSItemProvider) -> String {
         if provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier),
            !provider.hasItemConformingToTypeIdentifier(UTType.livePhoto.identifier) {
             return UTType.movie.identifier
@@ -117,7 +117,7 @@ private final class PhotoPickSession: NSObject, PHPickerViewControllerDelegate, 
         return UTType.item.identifier
     }
 
-    private func resolvedFileName(suggestedName: String?, sourceUrl: URL) -> String {
+    private static func resolvedFileName(suggestedName: String?, sourceUrl: URL) -> String {
         let fallback = sourceUrl.lastPathComponent.isEmpty ? "media" : sourceUrl.lastPathComponent
         let sanitizedSuggested = suggestedName?
             .replacingOccurrences(of: "/", with: "_")
