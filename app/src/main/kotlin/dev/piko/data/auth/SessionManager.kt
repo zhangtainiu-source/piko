@@ -199,6 +199,7 @@ class SessionManager(private val context: Context) : PikoUserPreferences {
 
     private object PreferencesKeys {
         val SAVE_AS_REFERENCE = booleanPreferencesKey("save_as_reference")
+        val CREATE_FOLDER_FOR_SINGLE = booleanPreferencesKey("create_folder_for_single")
         val DOWNLOAD_DIR_PATH = stringPreferencesKey("download_dir_path")
         val ASK_DOWNLOAD_LOCATION = booleanPreferencesKey("ask_download_location")
         val SPOILER_BLUR_ENABLED = booleanPreferencesKey("spoiler_blur_enabled")
@@ -967,6 +968,11 @@ class SessionManager(private val context: Context) : PikoUserPreferences {
     override val saveAsReferenceFlow: Flow<Boolean> = preference { it[PreferencesKeys.SAVE_AS_REFERENCE] ?: false }
     override suspend fun setSaveAsReference(enabled: Boolean) {
         context.dataStore.edit { it[PreferencesKeys.SAVE_AS_REFERENCE] = enabled }
+    }
+
+    override val createFolderForSingleFlow: Flow<Boolean> = preference { it[PreferencesKeys.CREATE_FOLDER_FOR_SINGLE] ?: false }
+    override suspend fun setCreateFolderForSingle(enabled: Boolean) {
+        context.dataStore.edit { it[PreferencesKeys.CREATE_FOLDER_FOR_SINGLE] = enabled }
     }
 
     override val metaTubeUrlFlow: Flow<String> = preference { it[PreferencesKeys.METATUBE_URL].orEmpty() }

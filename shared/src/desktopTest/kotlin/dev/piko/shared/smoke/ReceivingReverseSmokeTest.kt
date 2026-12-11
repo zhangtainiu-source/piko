@@ -29,6 +29,7 @@ import dev.piko.shared.upload.UploadTreeEntry
 import io.github.nihildigit.pikpak.InMemorySessionStore
 import io.github.nihildigit.pikpak.PikPakClient
 import io.github.nihildigit.pikpak.RateLimiter
+import io.github.nihildigit.pikpak.deleteOfflineTasks
 import io.ktor.client.plugins.HttpSend
 import io.ktor.client.plugins.plugin
 import io.ktor.http.HttpMethod
@@ -36,6 +37,7 @@ import io.ktor.http.content.OutgoingContent
 import io.ktor.http.encodedPath
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.launch
@@ -336,5 +338,75 @@ class ReceivingReverseSmokeTest {
         awaitUntil("撤销改名期间创建独立目录") { f.server.children(f.child.id).any { it.name == "independent" } }
         release.send(Unit)
         awaitUntil("名称撤销完成") { f.drive.changes.state.value.undo[change.id]?.status == DriveChangeJournal.UndoStatus.UNDONE }
+    }
+
+    @Test
+    fun `discarding batch pack task releases target delete lock`() = smoke { scope ->
+        val f = Rig(scope)
+        f.ready()
+        val runner = scope.launch { f.packs.run("reverse@piko.dev") }
+        try {
+            // 等待 OfflinePackTracker 完成当前账号挂载后再提交整包任务
+            var job: OfflinePackJob? = null
+            withTimeout(5_000) {
+                while (job == null) {
+                    val res = f.packs.submit(
+                        url = "https://example.invalid/pack",
+                        targetId = f.target.id,
+                        folderName = "Pack",
+                        keep = setOf("one.mkv"),
+                        totalFiles = 2,
+                        totalBytes = 20L,
+                        keptBytes = 10L,
+                    )
+                    job = res.getOrNull()
+                    if (job == null) delay(10)
+                }
+            }
+            val submitted = assertNotNull(job)
+            assertIs<ActionAvailability.Blocked>(f.commands.availability(FileWriteCommand.Delete(listOf(f.target.id))))
+            f.packs.discard(submitted.taskId).getOrThrow()
+            assertEquals(ActionAvailability.Available, f.commands.availability(FileWriteCommand.Delete(listOf(f.target.id))))
+        } finally {
+            runner.cancel()
+        }
+    }
+
+    @Test
+    fun `full task snapshot clears missing zombie task and stale poll cannot resurrect deleted task`() = smoke { scope ->
+        val f = Rig(scope)
+        f.ready()
+        val tasks = TaskRepository(f.provider, f.drive, f.instant)
+
+        // 1. 服务端任务被外部（例如官方客户端）移除后，完整首页快照自动清除本地僵尸锁
+        val first = f.instant.enqueueOfflineTask("https://example.invalid/zombie", f.target.id).getOrThrow() as io.github.nihildigit.pikpak.CreateUrlResult.Queued
+        assertIs<ActionAvailability.Blocked>(f.commands.availability(FileWriteCommand.Delete(listOf(f.target.id))))
+        f.provider.currentClient.value!!.deleteOfflineTasks(listOf(first.task.id), deleteFiles = false)
+        assertIs<ActionAvailability.Blocked>(f.commands.availability(FileWriteCommand.Delete(listOf(f.target.id))))
+        tasks.getTasks().getOrThrow()
+        assertEquals(ActionAvailability.Available, f.commands.availability(FileWriteCommand.Delete(listOf(f.target.id))))
+
+        // 2. 删除任务与在途旧轮询并发返回时，旧轮询不得将刚删除的任务复活回接收锁
+        val second = f.instant.enqueueOfflineTask("https://example.invalid/race", f.target.id).getOrThrow() as io.github.nihildigit.pikpak.CreateUrlResult.Queued
+        assertIs<ActionAvailability.Blocked>(f.commands.availability(FileWriteCommand.Delete(listOf(f.target.id))))
+        val pollFetched = Channel<Unit>(1)
+        val allowPollFinish = Channel<Unit>(1)
+        var interceptNextPoll = true
+        f.http.plugin(HttpSend).intercept { request ->
+            val response = execute(request)
+            if (interceptNextPoll && request.method == HttpMethod.Get && request.url.encodedPath.endsWith("/drive/v1/tasks")) {
+                interceptNextPoll = false
+                pollFetched.send(Unit)
+                allowPollFinish.receive()
+            }
+            response
+        }
+        val pollJob = scope.launch { tasks.getTasks() }
+        withTimeout(5_000) { pollFetched.receive() }
+        tasks.deleteTasks(listOf(second.task.id)).getOrThrow()
+        assertEquals(ActionAvailability.Available, f.commands.availability(FileWriteCommand.Delete(listOf(f.target.id))))
+        allowPollFinish.send(Unit)
+        withTimeout(5_000) { pollJob.join() }
+        assertEquals(ActionAvailability.Available, f.commands.availability(FileWriteCommand.Delete(listOf(f.target.id))))
     }
 }

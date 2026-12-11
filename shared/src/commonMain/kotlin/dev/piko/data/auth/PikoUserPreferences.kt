@@ -161,6 +161,10 @@ interface PikoUserPreferences {
     val saveAsReferenceFlow: Flow<Boolean> get() = kotlinx.coroutines.flow.flowOf(false)
     suspend fun setSaveAsReference(enabled: Boolean) {}
 
+    /** 当前设备记住的单文件保存时是否新建文件夹，不参与跨设备设置同步。 */
+    val createFolderForSingleFlow: Flow<Boolean> get() = kotlinx.coroutines.flow.flowOf(false)
+    suspend fun setCreateFolderForSingle(enabled: Boolean) {}
+
     /** 本设备的只读文件夹挂载表，内含账号，不参与云端同步。 */
     val localMountsFlow: Flow<String> get() = flowOf("")
     suspend fun saveLocalMounts(serialized: String) {}

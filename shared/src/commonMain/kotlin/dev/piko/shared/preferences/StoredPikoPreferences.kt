@@ -682,6 +682,13 @@ class StoredPikoPreferences(
         saveAsReference.value = enabled
     }
 
+    private val createFolderForSingle = MutableStateFlow(settings.get(KEY_CREATE_FOLDER_FOR_SINGLE, "false").toBoolean())
+    override val createFolderForSingleFlow: Flow<Boolean> = createFolderForSingle.asStateFlow()
+    override suspend fun setCreateFolderForSingle(enabled: Boolean) {
+        settings.set(KEY_CREATE_FOLDER_FOR_SINGLE, enabled.toString())
+        createFolderForSingle.value = enabled
+    }
+
     private val metaTubeUrl = MutableStateFlow(settings.get(KEY_METATUBE_URL))
     override val metaTubeUrlFlow: Flow<String> = metaTubeUrl.asStateFlow()
     override suspend fun setMetaTubeUrl(url: String) {
@@ -773,6 +780,7 @@ class StoredPikoPreferences(
         fun metaTubeUrlAccountKey(account: String) = "$KEY_METATUBE_URL.${accountPreferenceKey(account)}"
         fun metaTubeTokenAccountKey(account: String) = "$SECRET_METATUBE_TOKEN-${accountPreferenceKey(account)}"
         const val KEY_SAVE_AS_REFERENCE = "instant.saveAsReference"
+        const val KEY_CREATE_FOLDER_FOR_SINGLE = "instant.createFolderForSingle"
         const val KEY_FOLDERS_FIRST = "drive.foldersFirst"
 
         fun uploadCredentialsKey(taskId: String) = "upload-$taskId"

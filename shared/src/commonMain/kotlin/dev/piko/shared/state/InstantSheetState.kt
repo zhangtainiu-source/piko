@@ -96,6 +96,9 @@ internal class InstantSharedContext {
     val saveAsReference = mutableStateOf(false)
     @Volatile var saveAsReferenceTouched = false
 
+    val createFolderForSingle = mutableStateOf(false)
+    @Volatile var createFolderForSingleTouched = false
+
     val target = mutableStateOf<PikoPathBreadcrumb?>(null)
     val targetNotice = mutableStateOf<String?>(null)
 
@@ -278,6 +281,21 @@ class InstantSheetState private constructor(
         if (isRoot) scope.launch { preferences.setSaveAsReference(value) }
     }
 
+    var createFolderForSingle: Boolean by shared.createFolderForSingle
+        private set
+
+    val offersCreateFolderForSingle: Boolean by derivedStateOf {
+        !isLazyShareMode && resolution != null && selectedEntryCount == 1
+    }
+
+    fun updateCreateFolderForSingle(enabled: Boolean) {
+        if (!canEdit || instantRetry != null || saveIssue != null) return
+        resetEditableAttempt()
+        shared.createFolderForSingleTouched = true
+        createFolderForSingle = enabled
+        scope.launch { preferences.setCreateFolderForSingle(enabled) }
+    }
+
     var useCanonicalNames: Boolean by shared.canonicalNames
         private set
 
@@ -313,7 +331,22 @@ class InstantSheetState private constructor(
     private val folderNamedByCode: Boolean by derivedStateOf { useCanonicalNames && !folderNameEdited && folderCode != null }
 
     val folderNameToSave: String by derivedStateOf {
-        if (folderNamedByCode) canonicalResourceName(folderName, selectedVideos) ?: folderName else folderName
+        if (folderNamedByCode) {
+            val baseName = if (selectedEntryCount == 1) defaultFolderNameWithoutFileExtension() else folderName
+            canonicalResourceName(baseName, selectedVideos) ?: baseName
+        } else if (!folderNameEdited && willCreateFolder && selectedEntryCount == 1) {
+            defaultFolderNameWithoutFileExtension()
+        } else {
+            folderName
+        }
+    }
+
+    private fun defaultFolderNameWithoutFileExtension(): String {
+        val singleFileName = if (items.size == 1) items[0].file.name else selectedItems.singleOrNull()?.file?.name
+        if (singleFileName != null && folderName.equals(singleFileName, ignoreCase = true)) {
+            return stripSingleFileExtension(folderName)
+        }
+        return folderName
     }
 
     private inner class SaveNaming(toSave: List<InstantFileItem>) {
@@ -390,7 +423,8 @@ class InstantSheetState private constructor(
             sourceSelection.selectedIndicesSorted().filter { !effectiveSaveAsReference || items[it].file.gcid != null }.map { index ->
                 val item = items[index]
                 val name = nameToSave(index)
-                val relative = if (willCreateFolder) item.file.path.substringBeforeLast('/', "").let { dir ->
+                val keepDir = willCreateFolder && selectedEntryCount > 1
+                val relative = if (keepDir) item.file.path.substringBeforeLast('/', "").let { dir ->
                     if (dir.isEmpty()) name else "$dir/$name"
                 } else name
                 index to item.file.copy(path = if (willCreateFolder) "$folderNameToSave/$relative" else relative)
@@ -398,7 +432,9 @@ class InstantSheetState private constructor(
         }
     }
 
-    val willCreateFolder: Boolean by derivedStateOf { !isLazyShareMode && resolution != null && selectedEntryCount > 1 }
+    val willCreateFolder: Boolean by derivedStateOf {
+        !isLazyShareMode && resolution != null && (selectedEntryCount > 1 || (selectedEntryCount == 1 && createFolderForSingle))
+    }
 
     val canSaveSelection: Boolean by derivedStateOf {
         if (isLazyShareMode) {
@@ -547,6 +583,10 @@ class InstantSheetState private constructor(
             scope.launch {
                 val remembered = preferences.saveAsReferenceFlow.first()
                 if (!shared.saveAsReferenceTouched) shared.saveAsReference.value = remembered
+            }
+            scope.launch {
+                val remembered = preferences.createFolderForSingleFlow.first()
+                if (!shared.createFolderForSingleTouched) shared.createFolderForSingle.value = remembered
             }
             val previews = previewFolder.session()
             shared.previewLease = previews
@@ -1134,10 +1174,11 @@ class InstantSheetState private constructor(
     private suspend fun saveIntoNewFolder(
         target: PikoPathBreadcrumb,
         toSave: List<InstantFileItem>,
-    ): Result<InstantSaveOutcome.InstantSaved> {
+    ): Result<InstantSaveOutcome> {
         val naming = SaveNaming(toSave)
         val name = driveFolderName(naming.folderNameToSave)
-        if (!startInstantAttempt(target, toSave, name, containerName = name, names = naming.fileNames, keepStructure = true)) return Result.failure(IllegalStateException(errorMessage))
+        val preserveStructure = toSave.size > 1
+        if (!startInstantAttempt(target, toSave, name, containerName = name, names = naming.fileNames, keepStructure = preserveStructure)) return Result.failure(IllegalStateException(errorMessage))
         saveParent = target
         val ref = effectiveSaveAsReference
         val ledger = driveRepo.vaultLedger
@@ -1150,7 +1191,7 @@ class InstantSheetState private constructor(
                 containerName = name,
                 items = toSave,
                 names = naming.fileNames,
-                keepStructure = true,
+                keepStructure = preserveStructure,
                 source = referenceSource(),
                 knownMetaLookup = driveRepo.knownVaultMetaLookupFor(toSave),
             ).getOrElse { err ->
@@ -1198,6 +1239,7 @@ class InstantSheetState private constructor(
                 names = naming.fileNames,
                 reusableIds = previewedIds,
                 ledgerSource = normalizedMagnet ?: findShareLink(input),
+                keepStructure = preserveStructure,
             )
             if (!persisted) {
                 val persistErr = kotlinx.io.IOException("Failed to persist durable instant-save container plan")
@@ -1221,7 +1263,23 @@ class InstantSheetState private constructor(
         val folder = PikoPathBreadcrumb(folderId, name)
         savedContainer = folder
         instantAttemptId?.let { saveRecords.observeContainer(it, account, folderId) }
-        return instantSave(folder, toSave, naming, keepStructure = true, targetIsFreshFolder = isFresh).map { ids ->
+        val instant = rawInstantSave(folder, toSave, naming, keepStructure = preserveStructure, targetIsFreshFolder = isFresh)
+        val missing = instant.exceptionOrNull() as? InstantContentUnavailableException
+        if (!ref && items.size == 1 && missing != null) {
+            if (shared.account.value.free) {
+                PikoLog.i(TAG, "Single-file instant save into new folder unavailable in cloud; awaiting user confirmation for cloud download (target=${logFolder(folder.id)})")
+                contentMissing = true
+                errorMessage = tr("云端未收录此文件，请使用离线下载", "File not indexed in the cloud. Use cloud download", "クラウドに未収録のファイルです。クラウドダウンロードを利用してください", "클라우드에 등록되지 않은 파일입니다. 클라우드 다운로드를 이용해 주세요", "雲端未收錄此檔案，請使用離線下載")
+                return Result.failure(missing)
+            }
+            PikoLog.i(TAG, "Single-file instant save into new folder unavailable in cloud; falling back to cloud download (target=${logFolder(folder.id)})")
+            return submitWhole(folder).map {
+                savedContainer = null
+                saveParent = null
+                InstantSaveOutcome.OfflineTaskCreated(folder)
+            }
+        }
+        return instant.reportSaveFailure().map { ids ->
             saveRecords.add(name, ids.size, toSave.sumOf { it.file.size }, target.name, locateId = folderId,
                 id = instantAttemptId, expectedAccount = saveAccount)
             instantAttemptId = null
@@ -1239,8 +1297,25 @@ class InstantSheetState private constructor(
         saveScope.launch {
             try {
                 val targetBread = target ?: resolveTarget()
-                submitWhole(targetBread)
-                    .onSuccess { _outcomes.emit(InstantSaveOutcome.OfflineTaskCreated(targetBread)) }
+                val destination = if (contentMissing && willCreateFolder) {
+                    savedContainer ?: run {
+                        val name = driveFolderName(folderNameToSave)
+                        driveRepo.createOrClaimFolder(targetBread.id, name)
+                            .getOrElse { err ->
+                                PikoLog.w(TAG, "Failed to create destination folder in ${logFolder(targetBread.id)} for offline task", err)
+                                errorMessage = dev.piko.shared.notice.PikoErrorMapper.failure(tr("新建文件夹", "Create folder", "フォルダーを作成", "폴더 만들기", "新增資料夾"), err)
+                                return@launch
+                            }
+                            .let { (folderId, _) -> PikoPathBreadcrumb(folderId, name).also { savedContainer = it } }
+                    }
+                } else {
+                    targetBread
+                }
+                submitWhole(destination).onSuccess {
+                    savedContainer = null
+                    saveParent = null
+                    _outcomes.emit(InstantSaveOutcome.OfflineTaskCreated(destination))
+                }
             } finally {
                 isSaving = false
             }
@@ -1283,7 +1358,7 @@ class InstantSheetState private constructor(
                     PikoLog.d(TAG, "Rejected batch row before submission: no files selected (target=${logFolder(target.id)})")
                     Result.failure(IllegalStateException(tr("未勾选文件", "No files selected", "ファイルが選択されていません", "선택한 파일이 없습니다", "未勾選檔案")))
                 }
-                plan.route == SaveRoute.INSTANT && willCreateFolder -> saveIntoNewFolder(target, toSave).map { it.createdIds }
+                plan.route == SaveRoute.INSTANT && willCreateFolder -> saveIntoNewFolder(target, toSave).map { (it as? InstantSaveOutcome.InstantSaved)?.createdIds }
                 plan.route == SaveRoute.INSTANT -> saveInstantOrOffline(target, toSave)
                 else -> packSave(target, toSave).map { null }
             }
@@ -1677,6 +1752,15 @@ class InstantSheetState private constructor(
         private fun fileNameIn(names: CanonicalNames, index: Int, folderCode: String?, original: String): String {
             val inNamedFolder = names.codes.getOrNull(index)?.let { it == folderCode } == true
             return (if (inNamedFolder) names.bare else names.titled).getOrNull(index) ?: original
+        }
+
+        /** 去掉单文件默认目录名末尾的常规扩展名（1~5 位 ASCII 字母数字），避免目录名带上 .mp4/.mkv。 */
+        private fun stripSingleFileExtension(name: String): String {
+            val dot = name.lastIndexOf('.')
+            if (dot <= 0 || dot >= name.length - 1) return name
+            val ext = name.substring(dot + 1)
+            val isPlainExt = ext.length in 1..5 && ext.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' }
+            return if (isPlainExt) name.substring(0, dot).ifBlank { name } else name
         }
 
         fun normalizeMagnet(raw: String): String? = extractLinks(raw).singleOrNull()?.takeIf { it.isMagnet }?.uri

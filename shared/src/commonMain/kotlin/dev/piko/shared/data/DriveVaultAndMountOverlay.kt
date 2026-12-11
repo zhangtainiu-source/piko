@@ -4,10 +4,12 @@
 package dev.piko.shared.data
 
 import dev.piko.data.auth.PikoUserPreferences
+import dev.piko.data.repository.isPreviewableImage
 import dev.piko.shared.i18n.tr
 import dev.piko.shared.log.PikoLog
 import dev.piko.shared.log.logFailure
 import dev.piko.shared.log.logFolder
+import dev.piko.shared.state.isInfuseFolderCoverName
 import dev.piko.shared.util.PikoLock
 import dev.piko.shared.util.putIfAbsentCompat
 import dev.piko.shared.util.withPikoLock
@@ -523,15 +525,55 @@ internal class DriveVaultAndMountOverlay(
     }
 
     fun withVaultCovers(files: List<FileStat>): List<FileStat> {
-        if (files.none { it.isFolder && (it.thumbnailLink.isEmpty() || it.id in vaultedFolders.value) && vaultCoverOf(it.id) != null }) {
-            return files
+        val folders = files.filter { it.isFolder }
+        if (folders.isEmpty()) return files
+
+        val vaulted = vaultedFolders.value
+        val resolvedCovers = HashMap<String, String>(folders.size)
+        val cachedImagesByFolder = HashMap<String, List<FileStat>>()
+        val missingTreeLookupIds = ArrayList<String>()
+
+        for (folder in folders) {
+            if (folder.thumbnailLink.isEmpty() || folder.id in vaulted) {
+                val vaultCover = vaultCoverOf(folder.id)
+                if (vaultCover != null) {
+                    resolvedCovers[folder.id] = coverUrlOf(vaultCover)
+                    continue
+                }
+            }
+            val cached = ctx.listing.cachedListing(folder.id)
+            if (cached != null) {
+                val images = cached.filter { !it.isFolder && !it.trashed && it.isPreviewableImage() }
+                if (images.isNotEmpty()) cachedImagesByFolder[folder.id] = images
+            } else {
+                missingTreeLookupIds += folder.id
+            }
         }
-        return files.map { file ->
-            if (!file.isFolder || (file.thumbnailLink.isNotEmpty() && file.id !in vaultedFolders.value)) return@map file
-            vaultCoverOf(file.id)?.let { cover ->
-                file.copy(thumbnailLink = coverUrlOf(cover))
-            } ?: file
+
+        val treeImagesByFolder = if (missingTreeLookupIds.isNotEmpty()) {
+            ctx.index.driveTreeIndex.directImageFilesByParents(missingTreeLookupIds)
+        } else {
+            emptyMap()
         }
+
+        for (folder in folders) {
+            if (folder.id in resolvedCovers) continue
+            val images = cachedImagesByFolder[folder.id] ?: treeImagesByFolder[folder.id] ?: continue
+            pickPreferredFolderImageCoverUrl(folder.name, images)?.let { coverUrl ->
+                resolvedCovers[folder.id] = coverUrl
+            }
+        }
+
+        if (resolvedCovers.isEmpty()) return files
+        var changed = false
+        val mapped = files.map { file ->
+            if (!file.isFolder) return@map file
+            val coverUrl = resolvedCovers[file.id] ?: return@map file
+            if (coverUrl == file.thumbnailLink) return@map file
+            changed = true
+            file.copy(thumbnailLink = coverUrl)
+        }
+        return if (changed) mapped else files
     }
 
     private fun vaultCoverOf(folderId: String): String? {
@@ -854,4 +896,48 @@ internal class DriveVaultAndMountOverlay(
     private companion object {
         const val COVER_PROBE_MEMBERS = 3
     }
+}
+
+/**
+ * 从目录内直接子图片中挑选最适合作为文件夹封面的缩略图 URL：
+ * 优先级：folder.<图片后缀> (3) > 与目录同名或含 cover/poster/folder 关键字 (2) > 其余图片 (1)；
+ * 同级按文件体积降序，体积相同时按文件名稳定排序。
+ */
+internal fun pickPreferredFolderImageCoverUrl(folderName: String, images: List<FileStat>): String? {
+    val normalizedFolder = folderName.trim().lowercase()
+    var bestScore = -1
+    var bestSize = -1L
+    var bestName = ""
+    var bestUrl: String? = null
+
+    for (file in images) {
+        if (file.isFolder || file.trashed || !file.isPreviewableImage()) continue
+        val url = file.thumbnailLink.ifBlank {
+            file.hash.takeIf { it.isNotBlank() }?.let { imageThumbnailUrlOf(it) }.orEmpty()
+        }
+        if (url.isBlank()) continue
+
+        val fileName = file.name.substringAfterLast('/')
+        val stem = fileName.substringBeforeLast('.', fileName).trim().lowercase()
+        val score = when {
+            isInfuseFolderCoverName(fileName) -> 3
+            (normalizedFolder.isNotEmpty() && stem == normalizedFolder) ||
+                stem.contains("cover") ||
+                stem.contains("poster") ||
+                stem.contains("folder") -> 2
+            else -> 1
+        }
+        val size = file.sizeBytes
+        val isBetter = bestUrl == null ||
+            score > bestScore ||
+            (score == bestScore && size > bestSize) ||
+            (score == bestScore && size == bestSize && fileName.lowercase() < bestName)
+        if (isBetter) {
+            bestScore = score
+            bestSize = size
+            bestName = fileName.lowercase()
+            bestUrl = url
+        }
+    }
+    return bestUrl
 }

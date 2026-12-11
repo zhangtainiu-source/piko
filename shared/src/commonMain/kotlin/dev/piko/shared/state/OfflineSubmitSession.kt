@@ -47,11 +47,21 @@ class OfflineSubmitSession(private val clients: PikoClientProvider) {
     private val _receivingTargets = MutableStateFlow<List<OfflineReceivingTarget>>(emptyList())
     val receivingTargets = _receivingTargets.asStateFlow()
 
-    fun observeTasks(account: String, tasks: List<DriveTask>, fallbackParent: String? = null) {
+    fun observeTasks(
+        account: String,
+        tasks: List<DriveTask>,
+        fallbackParent: String? = null,
+        replaceAccount: Boolean = false,
+    ) {
         if (clients.currentClient.value?.account != account) return
         _receivingTargets.update { before ->
             val observed = tasks.mapTo(HashSet()) { it.id }
-            before.filterNot { it.account == account && it.taskId in observed } + tasks.mapNotNull { task ->
+            val retained = if (replaceAccount) {
+                before.filterNot { it.account == account }
+            } else {
+                before.filterNot { it.account == account && it.taskId in observed }
+            }
+            retained + tasks.mapNotNull { task ->
                 if (task.phase != TaskPhase.PENDING && task.phase != TaskPhase.RUNNING) return@mapNotNull null
                 val parent = task.params["parent_folder_id"] ?: fallbackParent ?: before.firstOrNull { it.account == account && it.taskId == task.id }?.parentId
                 parent?.let { OfflineReceivingTarget(account, task.id, it, task.fileId, task.phase) }

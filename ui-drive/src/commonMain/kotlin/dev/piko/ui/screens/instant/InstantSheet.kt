@@ -324,6 +324,14 @@ fun InstantSheetContent(
                         if (sources.any { it.state.offersCanonicalNames }) {
                             CanonicalNamesToggle(state.useCanonicalNames, enabled = state.canEdit, onChange = state::updateUseCanonicalNames)
                         }
+                        if (sources.any { it.state.offersCreateFolderForSingle }) {
+                            SheetOptionToggle(
+                                checked = state.createFolderForSingle,
+                                enabled = state.canEdit && !state.hasInstantRetry && state.saveIssue == null && batch?.isSaving != true,
+                                label = tr("新建文件夹存放", "Save into new folder", "新規フォルダーに保存", "새 폴더에 저장", "新增資料夾存放"),
+                                onChange = state::updateCreateFolderForSingle,
+                            )
+                        }
                         sources.filter { it.state.willCreateFolder }.forEach { source ->
                             val blank = source.state.folderNameToSave.isBlank()
                             FileNameField(
@@ -589,6 +597,14 @@ internal fun ColumnScope.ResolutionSection(
     }
     UnindexedBanner(state)
     if (state.offersCanonicalNames) CanonicalNamesToggle(state.useCanonicalNames, enabled = state.canEdit, onChange = state::updateUseCanonicalNames)
+    if (state.offersCreateFolderForSingle) {
+        SheetOptionToggle(
+            checked = state.createFolderForSingle,
+            enabled = state.canEdit && !state.hasInstantRetry && state.saveIssue == null,
+            label = tr("新建文件夹存放", "Save into new folder", "新規フォルダーに保存", "새 폴더에 저장", "新增資料夾存放"),
+            onChange = state::updateCreateFolderForSingle,
+        )
+    }
 
     if (!showFileSelection) return
 
@@ -703,6 +719,16 @@ private fun UnindexedBanner(state: InstantSheetState) {
  */
 @Composable
 internal fun CanonicalNamesToggle(checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
+    SheetOptionToggle(
+        checked = checked,
+        enabled = enabled,
+        label = stringResource(Res.string.text_normalize_names_by_catalog_code),
+        onChange = onChange,
+    )
+}
+
+@Composable
+private fun SheetOptionToggle(checked: Boolean, enabled: Boolean, label: String, onChange: (Boolean) -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -711,7 +737,7 @@ internal fun CanonicalNamesToggle(checked: Boolean, enabled: Boolean, onChange: 
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Checkbox(checked = checked, onCheckedChange = null, enabled = enabled, modifier = Modifier.minimumInteractiveComponentSize())
-        Text(stringResource(Res.string.text_normalize_names_by_catalog_code), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
     }
 }
 

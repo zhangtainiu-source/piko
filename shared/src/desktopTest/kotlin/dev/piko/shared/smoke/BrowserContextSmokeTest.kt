@@ -1,6 +1,7 @@
 package dev.piko.shared.smoke
 
 import dev.piko.data.repository.FileCategory
+import dev.piko.shared.data.DesktopPikoTreeDatabaseFactory
 import dev.piko.shared.data.PikoClientProvider
 import dev.piko.shared.data.PikoDriveRepository
 import dev.piko.shared.data.PikoFileSortOrder
@@ -11,6 +12,7 @@ import dev.piko.shared.presentation.DriveBrowserStore
 import dev.piko.shared.presentation.DriveWorkspace
 import dev.piko.shared.state.AccountExecutionScopes
 import dev.piko.shared.state.DriveBrowserSession
+import dev.piko.shared.state.DriveScreenState
 import dev.piko.shared.state.DuplicateFinderState
 import dev.piko.shared.state.DuplicateSession
 import dev.piko.shared.state.DriveListItem
@@ -302,6 +304,39 @@ class BrowserContextSmokeTest {
             rig.close()
             executionParent.cancel()
             while (true) { (queue.poll() ?: break).run() }
+        }
+    }
+
+    @Test
+    fun `first tab remains usable after async enterAccount advances sqlite accountGeneration`() = smoke { scope ->
+        val directory = java.nio.file.Files.createTempDirectory("piko-cold-start-tab").toFile()
+        val server = FakePikPakServer("A")
+        server.addFile("ready.mp4")
+        val initialClient = server.client(account = "a@piko.dev")
+        val accounts = object : PikoClientProvider {
+            override val currentClient = MutableStateFlow<PikPakClient?>(initialClient)
+        }
+        val prefs = MemoryPreferences()
+        val repository = PikoDriveRepository(
+            clientManager = accounts,
+            preferences = prefs,
+            treeDatabaseFactory = DesktopPikoTreeDatabaseFactory(directory),
+        )
+        try {
+            // 模拟冷启动：先构造首个标签页状态，随后后台 enterAccount 打开 SQLite 推进 accountGeneration
+            val firstTabState = DriveScreenState(repository, prefs, scope)
+            assertTrue(firstTabState.acceptsActions)
+            repository.enterAccount("a@piko.dev")
+            assertTrue(firstTabState.acceptsActions, "同一登录会话推进目录树世代后，首个标签页仍应可正常加载")
+            firstTabState.load()
+            awaitUntil("首标签页加载成功") { !firstTabState.isLoading && firstTabState.files.any { it.name == "ready.mp4" } }
+
+            // 退出再重新登录同一账号产生新客户端实例时，旧页面必须安全失效
+            accounts.currentClient.value = server.client(account = "a@piko.dev")
+            assertFalse(firstTabState.acceptsActions, "重新登录更换客户端实例后，旧标签页状态应失效")
+        } finally {
+            repository.enterAccount(null)
+            directory.deleteRecursively()
         }
     }
 }

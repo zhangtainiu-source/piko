@@ -29,6 +29,8 @@ import java.util.concurrent.ConcurrentHashMap
 class MemoryPreferences : PikoUserPreferences {
     override val saveAsReferenceFlow = MutableStateFlow(false)
     override suspend fun setSaveAsReference(enabled: Boolean) { saveAsReferenceFlow.value = enabled }
+    override val createFolderForSingleFlow = MutableStateFlow(false)
+    override suspend fun setCreateFolderForSingle(enabled: Boolean) { createFolderForSingleFlow.value = enabled }
 
     private val positions = ConcurrentHashMap<String, Long>()
 

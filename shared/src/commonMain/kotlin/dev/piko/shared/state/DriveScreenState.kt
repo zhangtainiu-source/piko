@@ -107,9 +107,10 @@ class DriveScreenState(
     class ArchivePasswordRequest(val archiveName: String, val incorrect: Boolean)
 
     private val browserAccount = driveRepo.currentAccount
-    private val browserGeneration = driveRepo.accountGeneration
+    // 绑定当前登录会话的客户端实例，而非目录树 SQLite 打开世代，避免冷启动异步 enterAccountAsync 误杀首个标签页
+    private val browserClient = driveRepo.currentClientInstance
     private val canAcceptAction: Boolean
-        get() = scope.isActive && driveRepo.currentAccount == browserAccount && driveRepo.accountGeneration == browserGeneration
+        get() = scope.isActive && driveRepo.currentAccount == browserAccount && driveRepo.isSameClient(browserClient)
     val acceptsActions: Boolean get() = canAcceptAction
 
     val fileActions = FileCommands(driveRepo, fileWriteSession, browserAccount, folderVault, receiving) { canAcceptAction }

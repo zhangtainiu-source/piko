@@ -361,7 +361,9 @@ open class PikoDriveRepository(
 
     override fun writeAccess(expectedAccount: String): DriveWriteAccess? = clientManager.currentClient.value
         ?.takeIf { it.account == expectedAccount }?.let { asked -> DriveWriteAccess(asked.account, asked, this, vaultForClient(asked)) }
+    internal val currentClientInstance: PikPakClient? get() = clientManager.currentClient.value
     internal fun isCurrentClient(asked: PikPakClient): Boolean = clientManager.currentClient.value === asked
+    internal fun isSameClient(asked: PikPakClient?): Boolean = clientManager.currentClient.value === asked
     override fun historyAccess(expectedAccount: String): HistoryWriteAccess? = clientManager.currentClient.value
         ?.takeIf { it.account == expectedAccount }?.let(::HistoryWriteAccess)
     internal fun applyWriteChange(account: String, change: DriveChange, notifyChange: Boolean = true) =

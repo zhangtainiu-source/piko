@@ -1,6 +1,7 @@
 package dev.piko.shared.data
 
 import dev.piko.data.repository.isPlayableVideo
+import dev.piko.data.repository.isPreviewableImage
 import dev.piko.shared.log.PikoLog
 import io.github.nihildigit.pikpak.FileStat
 import io.github.nihildigit.pikpak.FileKind
@@ -569,6 +570,27 @@ internal class SqliteTreeStore(
             for (parent in distinct) {
                 val top = topSpacePreviewFiles(parent, includeVaulted, limitPerParent)
                 if (top.isNotEmpty()) result[parent] = top
+            }
+        }
+        return result
+    }
+
+    /** 批量查询多个目录的直接子图片（复用单次只读事务与索引，SQL 层先排除文件夹、虚拟条目与视频）。 */
+    fun directImageFilesByParents(parentIds: Collection<String>): Map<String, List<FileStat>> {
+        if (closed || parentIds.isEmpty()) return emptyMap()
+        val distinct = parentIds.distinct()
+        val result = HashMap<String, List<FileStat>>()
+        db.readTransaction {
+            for (parent in distinct) {
+                val images = ArrayList<FileStat>()
+                rows(
+                    "SELECT payload FROM tree_nodes WHERE generation=0 AND parent=? AND folder=0 AND virtual=0 AND video=0",
+                    listOf(parent),
+                ) { c ->
+                    val stat = decode(c.string(0)!!)
+                    if (stat.isPreviewableImage()) images += stat
+                }
+                if (images.isNotEmpty()) result[parent] = images
             }
         }
         return result

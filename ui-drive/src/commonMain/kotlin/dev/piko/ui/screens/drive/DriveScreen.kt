@@ -732,10 +732,10 @@ private fun DriveLifecycleEffects(
     }
 
     LaunchedEffect(state) {
-        if (browserSession?.initialized == true) return@LaunchedEffect
+        if (browserSession?.initialized == true || !state.acceptsActions) return@LaunchedEffect
         if (!isWorkspaceBrowser) {
             state.load()
-            browserSession?.initialized = true
+            if (state.acceptsActions) browserSession?.initialized = true
             return@LaunchedEffect
         }
         val startStack = navigation.folderStackFlow.value
@@ -755,7 +755,7 @@ private fun DriveLifecycleEffects(
                 state.restoreFolderStack(legacyStack)
             else -> state.load()
         }
-        browserSession?.initialized = true
+        if (state.acceptsActions) browserSession?.initialized = true
     }
 
     LaunchedEffect(state.preparingEntryId) {

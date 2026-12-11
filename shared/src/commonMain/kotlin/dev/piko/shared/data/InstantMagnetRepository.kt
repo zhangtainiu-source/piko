@@ -654,7 +654,16 @@ class InstantMagnetRepository(
     suspend fun deleteOfflineTask(taskId: String, expectedAccount: String? = clientManager.currentClient.value?.account): Result<Unit> {
         val owner = clientManager.currentClient.value?.takeIf { it.account == expectedAccount }
             ?: return Result.failure(IllegalStateException("账号已改变"))
-        return withContext(Dispatchers.Default) { runSuspendCatching { owner.deleteOfflineTasks(listOf(taskId), deleteFiles = false) } }
+        return withContext(Dispatchers.Default) {
+            runSuspendCatching {
+                try {
+                    owner.deleteOfflineTasks(listOf(taskId), deleteFiles = false)
+                } catch (error: PikPakException) {
+                    if (error.httpStatus != 404) throw error
+                }
+                offlineSubmissions.forgetTasks(owner.account, ids = setOf(taskId))
+            }
+        }
     }
 
     private companion object {

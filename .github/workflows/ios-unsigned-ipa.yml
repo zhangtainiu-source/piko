@@ -15,9 +15,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 版本号（CFBundleShortVersionString，留空默认 1.7.2）
+        description: 版本号（CFBundleShortVersionString，留空默认 1.7.3）
         type: string
-        default: '1.7.2'
+        default: '1.7.3'
       version-code:
         description: 构建号（CFBundleVersion，留空使用 github.run_number）
         type: string
@@ -72,7 +72,7 @@ jobs:
     runs-on: macos-15-intel
     timeout-minutes: 150
     env:
-      VERSION: ${{ inputs.version || '1.7.2' }}
+      VERSION: ${{ inputs.version || '1.7.3' }}
       VERSION_CODE: ${{ inputs.version-code || github.run_number }}
       CONFIGURATION_NAME: ${{ inputs.configuration || 'Release' }}
       GRADLE_OPTS: '-Dorg.gradle.daemon=false'

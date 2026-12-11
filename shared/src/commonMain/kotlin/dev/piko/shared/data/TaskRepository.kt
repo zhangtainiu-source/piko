@@ -8,6 +8,8 @@ import io.github.nihildigit.pikpak.clearOfflineTasks
 import io.github.nihildigit.pikpak.deleteOfflineTasks
 import io.github.nihildigit.pikpak.listOfflineTasks
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 
 class TaskRepository(
@@ -33,17 +35,27 @@ class TaskRepository(
     /** 已完成任务产出的缩略图，按产出文件 id；查过而没有的记为空串。文件 id 不跨账号重复。 */
     val outputThumbnails: MutableMap<String, String> = mutableMapOf()
 
+    /** 每次删除或清理任务前后递增，防止在途的旧轮询响应把刚删的任务写回接收保护锁。 */
+    private val mutationVersion = MutableStateFlow(0L)
+
     suspend fun getTasks(pageToken: String = ""): Result<TaskListResponse> = withContext(Dispatchers.Default) {
         runSuspendCatching {
             val current = client
+            val versionBefore = mutationVersion.value
             current.listOfflineTasks(
                 limit = 50,
                 pageToken = pageToken.ifEmpty { null },
                 // SDK 的默认值只含 RUNNING 与 ERROR，排队中的任务会从列表里消失
                 phaseFilter = ALL_PHASES,
             ).also {
-                offlineSubmissions.observeTasks(current.account, it.tasks)
-                if (pageToken.isEmpty()) lastTasks = current.account to it.tasks
+                if (mutationVersion.value == versionBefore) {
+                    offlineSubmissions.observeTasks(
+                        account = current.account,
+                        tasks = it.tasks,
+                        replaceAccount = pageToken.isEmpty() && it.nextPageToken.isNullOrEmpty(),
+                    )
+                    if (pageToken.isEmpty()) lastTasks = current.account to it.tasks
+                }
             }
         }
     }
@@ -64,7 +76,10 @@ class TaskRepository(
         }.onSuccess {
             // 新任务已经提交，旧记录删不掉只是多留一条，用户可以手动删，不算重新提交失败
             runSuspendCatching { owner.deleteOfflineTasks(listOf(task.id), deleteFiles = false) }
-                .onSuccess { offlineSubmissions.forgetTasks(owner.account, ids = setOf(task.id)) }
+                .onSuccess {
+                    mutationVersion.update { it + 1 }
+                    offlineSubmissions.forgetTasks(owner.account, ids = setOf(task.id))
+                }
                 .logFailure(TAG, "Failed to delete superseded offline task ${task.id} after resubmit")
         }
     }
@@ -84,12 +99,16 @@ class TaskRepository(
     suspend fun deleteTasks(taskIds: List<String>): Result<Unit> = withContext(Dispatchers.Default) {
         runSuspendCatching {
             val owner = client
-            for (ids in taskIds.distinct().filter { it.isNotEmpty() }.chunked(100)) {
+            val filtered = taskIds.distinct().filter { it.isNotEmpty() }
+            if (filtered.isEmpty()) return@runSuspendCatching
+            mutationVersion.update { it + 1 }
+            for (ids in filtered.chunked(100)) {
                 try {
                     owner.deleteOfflineTasks(ids, deleteFiles = false)
                 } catch (error: io.github.nihildigit.pikpak.PikPakException) {
                     if (error.httpStatus != 404) throw error
                 }
+                mutationVersion.update { it + 1 }
                 offlineSubmissions.forgetTasks(owner.account, ids = ids.toSet())
                 lastTasks = lastTasks?.let { cached ->
                     if (cached.first == owner.account) cached.first to cached.second.filterNot { it.id in ids } else cached
@@ -101,8 +120,12 @@ class TaskRepository(
     /** 按阶段清除任务记录，与网页端的「清空已完成」「清空失败」相同。产出的文件保留。 */
     suspend fun clearTasks(phases: List<String>): Result<Unit> = withContext(Dispatchers.Default) {
         val owner = client
+        mutationVersion.update { it + 1 }
         runSuspendCatching { owner.clearOfflineTasks(phases, deleteFiles = false) }
-            .onSuccess { offlineSubmissions.forgetTasks(owner.account, phases = phases.toSet()) }
+            .onSuccess {
+                mutationVersion.update { it + 1 }
+                offlineSubmissions.forgetTasks(owner.account, phases = phases.toSet())
+            }
     }
 
     private companion object {

@@ -344,6 +344,7 @@ class OfflinePackTracker(
                 message = renameNote,
             )
         }
+        instantRepo.offlineSubmissions.forgetTasks(pruningJob.account, ids = setOf(pruningJob.taskId))
         if (pruneResult != null && pruneResult.deletedIds.isNotEmpty()) {
             driveRepo.applyChange(DriveChange.Deleted(pruneResult.deletedIds.toList(), pruneResult.touchedFolderIds))
         }
@@ -412,6 +413,7 @@ class OfflinePackTracker(
                 finishedAtMs = now(),
             )
         }
+        instantRepo.offlineSubmissions.forgetTasks(job.account, ids = setOf(job.taskId))
     }
 
     /** 只改已有的记录：轮询途中被移除的任务不会被这里写回来。进度变化不落盘，重启后重查即可。 */

@@ -5,6 +5,7 @@ import dev.piko.shared.util.PikoThreadLocal
 import dev.piko.shared.util.PikoLock
 import dev.piko.shared.util.withPikoLock
 import dev.piko.data.repository.NaturalOrder
+import dev.piko.data.repository.isPreviewableImage
 import dev.piko.shared.search.prepareCjkQuery
 import io.github.nihildigit.pikpak.FileDetail
 import kotlinx.coroutines.Dispatchers
@@ -595,6 +596,22 @@ internal class DriveTreeIndex(
         limitPerParent: Int,
     ): Map<String, List<dev.piko.shared.space.SpacePreviewBlock>>? =
         disk?.let { if (closed) emptyMap() else it.topSpacePreviewFilesByParent(folderIds, includeVaulted, limitPerParent) }
+
+    /** 批量查询多个目录的直接真实子图片，供目录列表封面优先选取使用。 */
+    internal fun directImageFilesByParents(folderIds: Collection<String>): Map<String, List<FileStat>> {
+        if (folderIds.isEmpty()) return emptyMap()
+        disk?.let { return if (closed) emptyMap() else it.directImageFilesByParents(folderIds) }
+        val current = flow.value
+        val result = HashMap<String, List<FileStat>>()
+        for (folderId in folderIds.distinct()) {
+            val childIds = current.childrenByParent[folderId] ?: continue
+            val images = childIds.mapNotNull { id ->
+                current.entries[id]?.takeIf { !it.isFolder && !VaultEntry.isVaulted(it.id) && it.isPreviewableImage() }
+            }
+            if (images.isNotEmpty()) result[folderId] = images
+        }
+        return result
+    }
 
     internal fun totalPhysicalBytes(): Long? {
         disk?.let { return if (closed) 0L else it.totalPhysicalBytes() }
