@@ -227,6 +227,19 @@ private val DIRECT_AVPLAYER_ORIGINAL_EXTENSIONS = setOf(
     "mp4", "mov", "m4v", "m4a", "mp3", "aac", "wav",
 )
 
+private val AVPLAYER_NATIVE_MEDIA_EXTENSIONS = setOf(
+    "mp4", "mov", "m4v", "3gp", "3g2", "ts", "m2ts", "mts", "m3u8",
+    "m4a", "mp3", "aac", "wav", "flac", "aiff", "aif", "caf", "alac",
+)
+
+/** 判断文件名后缀是否为 Apple `AVPlayer` 原生可解封装格式（无后缀时保守视为原生）。 */
+internal fun isAvPlayerNativeOriginalName(name: String): Boolean {
+    val fileName = name.substringAfterLast('/')
+    val dot = fileName.lastIndexOf('.')
+    if (dot < 0 || dot == fileName.lastIndex) return true
+    return fileName.substring(dot + 1).lowercase() in AVPLAYER_NATIVE_MEDIA_EXTENSIONS
+}
+
 internal fun isDirectAvPlayerOriginalName(name: String): Boolean =
     name.substringAfterLast('.', "").lowercase() in DIRECT_AVPLAYER_ORIGINAL_EXTENSIONS
 
@@ -590,6 +603,7 @@ internal class PlaybackSessionPreparer(
         defaultMaxHeight: Int = 0,
         startPositionMillis: Long = 0L,
         preferDirectOriginal: Boolean = false,
+        preferTranscodeForUnsupportedOriginal: Boolean = false,
     ): Result<PreparedPlayback> {
         val accountClient = requireClient()
         val initialBudget = playbackBufferBudget()
@@ -611,6 +625,7 @@ internal class PlaybackSessionPreparer(
                     defaultMaxHeight = defaultMaxHeight,
                     startPositionMillis = startPositionMillis,
                     preferDirectOriginal = preferDirectOriginal,
+                    preferTranscodeForUnsupportedOriginal = preferTranscodeForUnsupportedOriginal,
                 ).onSuccess { created = it }
             }.onFailure { owner.close() }
         } catch (e: Throwable) {
@@ -628,11 +643,14 @@ internal class PlaybackSessionPreparer(
         defaultMaxHeight: Int,
         startPositionMillis: Long,
         preferDirectOriginal: Boolean = false,
+        preferTranscodeForUnsupportedOriginal: Boolean = false,
     ): Result<PreparedPlayback> =
         withContext(Dispatchers.Default) {
             runSuspendCatching {
                 if (preferredResolution.isNullOrBlank() || preferredResolution == ORIGINAL_QUALITY) {
-                    partialSource(client, fileId)?.let { (task, source) ->
+                    partialSource(client, fileId)?.takeIf { (task, _) ->
+                        !preferTranscodeForUnsupportedOriginal || isAvPlayerNativeOriginalName(task.fileName)
+                    }?.let { (task, source) ->
                         val fileLabel = logFile(fileId, task.fileName)
                         PikoLog.d(MEDIA_LOG_TAG, "Reusing partial download cache for playback: $fileLabel, held=${task.downloadedBytes}/${task.totalBytes} B")
                         val info = PlayableMediaInfo(
@@ -662,8 +680,17 @@ internal class PlaybackSessionPreparer(
                     }
                 }
                 val detail = detailResolver.fetchOrReuseInteractiveDetail(client, fileId)
-                val resolution = preferredResolution
+                val configuredResolution = preferredResolution
                     ?: defaultMaxHeight.takeIf { it > 0 }?.let { detail.medias.transcodeNameAtMost(it) }
+                val resolution = if (
+                    configuredResolution == null &&
+                    preferTranscodeForUnsupportedOriginal &&
+                    !isAvPlayerNativeOriginalName(detail.name)
+                ) {
+                    detail.medias.transcodeNameAtMost(Int.MAX_VALUE)
+                } else {
+                    configuredResolution
+                }
                 val resolved = detail.resolveVariant(preferenceFor(resolution))
                 val info = playableMediaInfo(detail, resolved, fileId)
                 val leased = LeasedFile.isLeased(fileId)

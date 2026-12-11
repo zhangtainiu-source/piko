@@ -21,6 +21,7 @@ import dev.piko.shared.media.PlayableMediaInfo
 import dev.piko.shared.media.PlayableMediaKind
 import dev.piko.shared.media.PreparedPlayback
 import dev.piko.shared.media.bestTranscodeName
+import dev.piko.shared.media.isAvPlayerNativeOriginalName
 import dev.piko.shared.media.transcodeName
 import dev.piko.shared.media.proxy.ProxyStream
 import dev.piko.shared.media.storyboard.StoryboardSource
@@ -95,6 +96,7 @@ class PlayerScreenState(
     initialAiSubtitleSavedSeconds: Long = 0L,
     onAddAiSubtitleSavedSeconds: (suspend (Long) -> Unit)? = null,
     private val preferDirectOriginalWhenCacheDisabled: Boolean = false,
+    private val preferTranscodeForUnsupportedOriginal: Boolean = false,
 ) {
     var fileId by mutableStateOf(initialFileId)
         private set
@@ -1213,6 +1215,7 @@ class PlayerScreenState(
                         defaultMaxHeight = configuredMaxHeight,
                         startPositionMillis = prewarmStartHint,
                         preferDirectOriginal = preferDirectOriginalWhenCacheDisabled && !proxyFallbackTried,
+                        preferTranscodeForUnsupportedOriginal = preferTranscodeForUnsupportedOriginal,
                     ).getOrThrow()
                     unassignedPlayback = candidate
                     candidate.client?.let { playbackAccountClient = it }
@@ -1247,6 +1250,7 @@ class PlayerScreenState(
                                     defaultMaxHeight = configuredMaxHeight,
                                     startPositionMillis = prewarmStartHint,
                                     preferDirectOriginal = preferDirectOriginalWhenCacheDisabled && !proxyFallbackTried,
+                                    preferTranscodeForUnsupportedOriginal = preferTranscodeForUnsupportedOriginal,
                                 ).getOrNull()
                                 if (reopened != null) {
                                     candidate.close()
@@ -1411,11 +1415,11 @@ class PlayerScreenState(
                 nextEntry?.let(::playEntry)
             }
 
-            is PlaybackBackendEvent.Error -> onPlaybackError(event.detail)
+            is PlaybackBackendEvent.Error -> onPlaybackError(event.detail, event.formatUnsupported)
         }
     }
 
-    private fun onPlaybackError(detail: String?) {
+    private fun onPlaybackError(detail: String?, formatUnsupported: Boolean = false) {
         stableJob?.cancel()
         val safeDetail = detail?.takeUnless { dev.piko.shared.data.LocalLocation.isLocal(fileId) }
         val message = safeDetail?.takeIf { it.isNotBlank() }?.let { tr("播放失败：$it", "Playback failed: $it", "再生に失敗しました：$it", "재생 실패: $it", "播放失敗：$it") } ?: tr("播放中断", "Playback interrupted", "再生が中断されました", "재생이 중단되었습니다", "播放中斷")
@@ -1495,9 +1499,9 @@ class PlayerScreenState(
                 }
                 return
             }
-            // 还没出第一帧：同一条路原样重试没有意义，换一条
+            // 还没出第一帧：同一条路原样重试没有意义，换一条；若容器/编码已被后端明确判定不受支持，直接跳过代理与直链互试
             pendingStartMillis = attemptStartMillis
-            if (usingProxy && !directLinkTried) {
+            if (!formatUnsupported && usingProxy && !directLinkTried) {
                 // 代理与直链读的是同一份字节，先排除代理本身的问题。只试一次：
                 // 直链也失败就说明坏的不是代理，换到转码流后不必再绕一遍直链
                 PikoLog.i(TAG, "Pre-first-frame proxy failure, retrying once via direct URL: ${logFile(fileId, title)}")
@@ -1507,7 +1511,7 @@ class PlayerScreenState(
                 reload()
                 return
             }
-            if (!usingProxy && preferDirectOriginalWhenCacheDisabled && !proxyFallbackTried && activeQuality == null) {
+            if (!formatUnsupported && !usingProxy && preferDirectOriginalWhenCacheDisabled && !proxyFallbackTried && activeQuality == null) {
                 PikoLog.i(TAG, "Pre-first-frame direct original failure, retrying once via proxy: ${logFile(fileId, title)}")
                 proxyFallbackTried = true
                 directLinkTried = true
@@ -1529,6 +1533,7 @@ class PlayerScreenState(
             }
             if (activeQuality == null && transcode != null) {
                 PikoLog.i(TAG, "Original stream failed before first frame, falling back to $transcode transcode: ${logFile(fileId, title)}")
+                failedAutoQualities += ORIGINAL_QUALITY
                 preferDirectLink = false
                 requestedQuality = transcode
                 isRecovering = true
@@ -1737,21 +1742,7 @@ class PlayerScreenState(
         val durationSec = info.durationSeconds.takeIf { it > 0L }
             ?: (fallbackDurationMs / 1_000L).takeIf { it > 0L }
             ?: 0L
-        val out = ArrayList<AbrRendition>()
-        val origVariant = info.availableVariants.firstOrNull { it.isOrigin }
-        val origSize = info.originalSizeBytes.takeIf { it > 0L }
-            ?: if (info.isOrigin && info.sizeBytes > 0L) info.sizeBytes else 0L
-        val origBySize = if (origSize > 0L && durationSec > 0L) origSize / durationSec else 0L
-        val origByBitRate = (origVariant?.video?.bitRate ?: 0L) / 8L
-        val origBps = maxOf(origBySize, origByBitRate).takeIf { it > 0L } ?: (400L * 1024L)
-        if (ORIGINAL_QUALITY !in failedAutoQualities) {
-            out += AbrRendition(
-                name = ORIGINAL_QUALITY,
-                bytesPerSec = origBps,
-                height = origVariant?.video?.height?.takeIf { it > 0 } ?: info.height.takeIf { it > 0 } ?: 1080,
-                mediaId = null,
-            )
-        }
+        val transcodeCandidates = ArrayList<AbrRendition>()
         val seen = HashSet<String>()
         for (variant in info.availableVariants) {
             if (variant.isOrigin || variant.video == null || variant.link.url.isBlank()) continue
@@ -1764,8 +1755,27 @@ class PlayerScreenState(
                     h >= 680 -> 90L * 1024L
                     else -> 60L * 1024L
                 }
-            out += AbrRendition(name = name, bytesPerSec = bps, height = h, mediaId = variant.mediaId)
+            transcodeCandidates += AbrRendition(name = name, bytesPerSec = bps, height = h, mediaId = variant.mediaId)
         }
+        val origUnsupportedByNative = preferTranscodeForUnsupportedOriginal &&
+            !isAvPlayerNativeOriginalName(info.name) &&
+            transcodeCandidates.isNotEmpty()
+        val out = ArrayList<AbrRendition>(transcodeCandidates.size + 1)
+        if (!origUnsupportedByNative && ORIGINAL_QUALITY !in failedAutoQualities) {
+            val origVariant = info.availableVariants.firstOrNull { it.isOrigin }
+            val origSize = info.originalSizeBytes.takeIf { it > 0L }
+                ?: if (info.isOrigin && info.sizeBytes > 0L) info.sizeBytes else 0L
+            val origBySize = if (origSize > 0L && durationSec > 0L) origSize / durationSec else 0L
+            val origByBitRate = (origVariant?.video?.bitRate ?: 0L) / 8L
+            val origBps = maxOf(origBySize, origByBitRate).takeIf { it > 0L } ?: (400L * 1024L)
+            out += AbrRendition(
+                name = ORIGINAL_QUALITY,
+                bytesPerSec = origBps,
+                height = origVariant?.video?.height?.takeIf { it > 0 } ?: info.height.takeIf { it > 0 } ?: 1080,
+                mediaId = null,
+            )
+        }
+        out += transcodeCandidates
         return out.sortedWith(compareByDescending<AbrRendition> { it.bytesPerSec }.thenByDescending { it.height })
     }
 

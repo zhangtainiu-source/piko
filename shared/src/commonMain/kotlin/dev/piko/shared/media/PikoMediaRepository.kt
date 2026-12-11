@@ -62,6 +62,7 @@ interface MediaPlaybackService {
         defaultMaxHeight: Int = 0,
         startPositionMillis: Long = 0L,
         preferDirectOriginal: Boolean = false,
+        preferTranscodeForUnsupportedOriginal: Boolean = false,
     ): Result<PreparedPlayback>
     suspend fun cachedRenditionCoverage(
         info: PlayableMediaInfo,
@@ -272,6 +273,7 @@ class PikoMediaRepository(
         defaultMaxHeight: Int,
         startPositionMillis: Long,
         preferDirectOriginal: Boolean,
+        preferTranscodeForUnsupportedOriginal: Boolean,
     ): Result<PreparedPlayback> =
         sessionPreparer.preparePlayback(
             fileId = fileId,
@@ -279,6 +281,7 @@ class PikoMediaRepository(
             defaultMaxHeight = defaultMaxHeight,
             startPositionMillis = startPositionMillis,
             preferDirectOriginal = preferDirectOriginal,
+            preferTranscodeForUnsupportedOriginal = preferTranscodeForUnsupportedOriginal,
         )
 
     internal fun playbackPrewarmRanges(

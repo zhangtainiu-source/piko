@@ -35,7 +35,7 @@ internal class IosExternalVideoPlayer : ExternalVideoPlayer {
                 message = fileName,
                 preferredStyle = UIAlertControllerStyleAlert,
             )
-            listOf("SenPlayer", "Rex", "VLC", "Outplayer").forEach { player ->
+            listOf("Infuse", "VLC", "SenPlayer", "Outplayer", "nPlayer", "Rex").forEach { player ->
                 dialog.addAction(UIAlertAction.actionWithTitle(player, UIAlertActionStyleDefault) {
                     if (!result.isActive) return@actionWithTitle
                     val destination = externalPlayerUrl(player, url)?.let { NSURL.URLWithString(it) }

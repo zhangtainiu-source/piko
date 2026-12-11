@@ -126,6 +126,7 @@ fun MobilePlayerControls(
     onVideoZoomChange: ((VideoZoom) -> Unit)? = null,
     onQualityChange: (String) -> Unit,
     onRetry: () -> Unit,
+    onOpenExternalPlayer: (() -> Unit)? = null,
     onRestartFromBeginning: () -> Unit,
     onBack: () -> Unit,
     onToggleFullscreen: () -> Unit,
@@ -1061,6 +1062,7 @@ fun MobilePlayerControls(
                     message = message,
                     onRetry = onRetry,
                     onBack = onBack,
+                    onOpenExternalPlayer = onOpenExternalPlayer,
                     modifier = Modifier.align(Alignment.Center),
                 )
             }

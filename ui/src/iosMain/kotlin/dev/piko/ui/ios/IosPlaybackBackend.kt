@@ -12,6 +12,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.UIKitInteropProperties
 import androidx.compose.ui.viewinterop.UIKitView
+import dev.piko.shared.i18n.tr
 import dev.piko.shared.log.PikoLog
 import dev.piko.shared.media.IosAvPlayerMediaBridge
 import dev.piko.shared.media.WrappedAvPlayerUrl
@@ -208,6 +209,8 @@ internal class IosPlaybackBackend(
     private var tracksLoaded = false
     private var pendingStartMillis = 0L
     private var lastPlayCommandMark: TimeSource.Monotonic.ValueTimeMark? = null
+    private var hasEnteredPlaying = false
+    private var autoResumeAttemptsBeforePlaying = 0
 
     private var currentItem: AVPlayerItem? = null
     private var wrappedUrl: WrappedAvPlayerUrl? = null
@@ -570,9 +573,23 @@ internal class IosPlaybackBackend(
         isBuffering = false
         desiredPlaying = false
         isPlaying = false
-        val detail = error?.let { "${it.domain} (${it.code}): ${it.localizedDescription}" } ?: "AVPlayerItem failed"
-        PikoLog.w(TAG, "iOS playback failed: $detail")
-        _events.tryEmit(PlaybackBackendEvent.Error(detail))
+        val rawDetail = error?.let { "${it.domain} (${it.code}): ${it.localizedDescription}" } ?: "AVPlayerItem failed"
+        val isFormatUnsupported = error != null &&
+            error.domain == "AVFoundationErrorDomain" &&
+            error.code.toLong() in FORMAT_UNSUPPORTED_ERROR_CODES
+        val userDetail = if (isFormatUnsupported) {
+            tr(
+                "iOS 内置播放器不支持此视频格式，可切换转码画质或使用外部播放器打开",
+                "iOS built-in player does not support this video format. Switch to a transcoded quality or open in an external player",
+                "iOS内蔵プレーヤーはこの動画形式に対応していません。変換画質に切り替えるか外部プレーヤーで開いてください",
+                "iOS 기본 플레이어에서 지원하지 않는 동영상 형식입니다. 변환 화질로 전환하거나 외부 플레이어로 열어 주세요",
+                "iOS 內建播放器不支援此影片格式，可切換轉碼畫質或使用外部播放器開啟",
+            )
+        } else {
+            rawDetail
+        }
+        PikoLog.w(TAG, "iOS playback failed (formatUnsupported=$isFormatUnsupported): $rawDetail")
+        _events.tryEmit(PlaybackBackendEvent.Error(userDetail, formatUnsupported = isFormatUnsupported))
     }
 
     private fun syncItemMetrics() {
@@ -600,20 +617,26 @@ internal class IosPlaybackBackend(
                 updateEffectiveVideoAspect()
             }
         }
-        // 系统 PiP / 锁屏控制中心直接暂停或恢复 AVPlayer 时，同步回 Compose 播放态
+        // 系统 PiP / 锁屏控制中心直接暂停或恢复 AVPlayer 时，同步回 Compose 播放态；
+        // 刚切到 HLS 转码流尚处于起播前（!hasEnteredPlaying）时不得将 AVPlayer 暂态 Paused 误判为用户暂停。
         val inPlayGrace = lastPlayCommandMark?.let { it.elapsedNow().inWholeMilliseconds < PLAY_COMMAND_GRACE_MS } == true
         if (readyEmitted && !isSeeking && !inPlayGrace) {
             when (player.timeControlStatus) {
                 AVPlayerTimeControlStatusPlaying -> {
+                    hasEnteredPlaying = true
+                    autoResumeAttemptsBeforePlaying = 0
                     isStalled = false
                     stalledRecoveryJob?.cancel()
                     desiredPlaying = true
                     isPlaying = true
                 }
                 AVPlayerTimeControlStatusPaused -> {
-                    if (!isStalled && item.isPlaybackLikelyToKeepUp()) {
+                    if (hasEnteredPlaying && !isStalled && item.isPlaybackLikelyToKeepUp()) {
                         desiredPlaying = false
                         isPlaying = false
+                    } else if (!hasEnteredPlaying && desiredPlaying && !isStalled && autoResumeAttemptsBeforePlaying < MAX_INITIAL_AUTO_RESUME_ATTEMPTS) {
+                        autoResumeAttemptsBeforePlaying++
+                        applyPlaybackRate()
                     }
                 }
             }
@@ -694,6 +717,7 @@ internal class IosPlaybackBackend(
             if (released) return@onMain
             isStalled = false
             stalledRecoveryJob?.cancel()
+            autoResumeAttemptsBeforePlaying = 0
             desiredPlaying = true
             isPlaying = true
             IosHostBridge.configurePlaybackAudioSession(TAG)
@@ -854,6 +878,8 @@ internal class IosPlaybackBackend(
         tracksLoaded = false
         pendingStartMillis = 0L
         lastPlayCommandMark = null
+        hasEnteredPlaying = false
+        autoResumeAttemptsBeforePlaying = 0
         positionMillis = 0L
         durationMillis = 0L
         bufferedPositionMillis = 0L
@@ -897,7 +923,9 @@ internal class IosPlaybackBackend(
         const val READY_POLL_MS = 50L
         const val STEADY_POLL_MS = 500L
         const val STALLED_RECOVERY_DELAY_MS = 400L
-        const val PLAY_COMMAND_GRACE_MS = 250L
+        const val PLAY_COMMAND_GRACE_MS = 800L
+        const val MAX_INITIAL_AUTO_RESUME_ATTEMPTS = 3
+        val FORMAT_UNSUPPORTED_ERROR_CODES = setOf(-11828L, -11829L, -11822L, -11838L)
     }
 }
 

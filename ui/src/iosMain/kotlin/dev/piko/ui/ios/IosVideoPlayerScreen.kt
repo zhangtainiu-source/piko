@@ -37,6 +37,7 @@ import dev.piko.shared.media.player.SubtitleStylePrefs
 import dev.piko.ui.LocalPikoServices
 import dev.piko.ui.ObserveMessages
 import dev.piko.ui.platform.LocalPikoPlatform
+import dev.piko.ui.screens.drive.DriveActions
 import dev.piko.ui.screens.player.CustomizablePlayerTopBar
 import dev.piko.ui.screens.player.ListenScreen
 import dev.piko.ui.screens.player.LocalPlayerLayoutPrefs
@@ -109,6 +110,7 @@ internal fun IosVideoPlayerScreen(
             initialAiSubtitleSavedSeconds = snapshot.aiSubtitleSavedSeconds,
             onAddAiSubtitleSavedSeconds = { preferences.addAiSubtitleSavedSeconds(it) },
             preferDirectOriginalWhenCacheDisabled = true,
+            preferTranscodeForUnsupportedOriginal = true,
         ).also { stateRef = it }
     }
 
@@ -353,11 +355,65 @@ internal fun IosVideoPlayerScreen(
                     mediaRepository = services.mediaRepository,
                     platform = platform,
                 )
-                val fileActions = rememberPlayerFileActions(
+                val baseFileActions = rememberPlayerFileActions(
                     fileId = state.fileId,
                     isLocalPlayback = state.isLocalPlayback,
                     onMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
                 )
+                val externalPlayer = platform.externalPlayer
+                val openExternalPlayer: (() -> Unit)? = remember(
+                    state.isLocalPlayback,
+                    externalPlayer,
+                    state,
+                    services,
+                    scope,
+                    snackbarHostState,
+                ) {
+                    if (state.isLocalPlayback || externalPlayer == null) {
+                        null
+                    } else {
+                        {
+                            state.pause()
+                            scope.launch {
+                                val url = services.mediaRepository.fetchDownloadUrl(state.fileId).getOrNull()
+                                    ?.takeIf { it.isNotBlank() }
+                                    ?: state.mediaInfo?.takeIf { it.isOrigin }?.currentUrl
+                                        ?.takeIf { it.startsWith("http", ignoreCase = true) }
+                                if (url.isNullOrBlank()) {
+                                    snackbarHostState.showSnackbar(
+                                        tr(
+                                            "未能获取外部播放器直链",
+                                            "Failed to get direct link for external player",
+                                            "外部プレーヤー用のリンクを取得できませんでした",
+                                            "외부 플레이어용 직접 링크를 가져올 수 없습니다",
+                                            "無法取得外部播放器直連連結",
+                                        ),
+                                    )
+                                } else {
+                                    val opened = externalPlayer.open(url, state.title)
+                                    if (!opened) {
+                                        snackbarHostState.showSnackbar(
+                                            tr(
+                                                "无法打开所选外部播放器，请确认已安装或改用复制链接",
+                                                "Unable to open the selected external player. Verify it is installed or copy the link",
+                                                "選択した外部プレーヤーを開けません。インストール状態を確認するかリンクをコピーしてください",
+                                                "선택한 외부 플레이어를 열 수 없습니다. 설치 여부를 확인하거나 링크 복사를 이용해 주세요",
+                                                "無法開啟所選外部播放器，請確認已安裝或改用複製連結",
+                                            ),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                val fileActions = remember(baseFileActions, openExternalPlayer) {
+                    if (openExternalPlayer != null) {
+                        baseFileActions + DriveActions.openInExternalPlayer(openExternalPlayer)
+                    } else {
+                        baseFileActions
+                    }
+                }
                 Box(modifier = modifier.fillMaxSize().background(Color.Black)) {
                     // 保持 IosVideoSurface 在视频分支中始终稳定存在，避免进出 PiP 重建导致 AVPlayerLayer 失效
                     IosVideoSurface(
@@ -398,6 +454,7 @@ internal fun IosVideoPlayerScreen(
                         onAspectRatioChange = state::setAspectRatio,
                         onQualityChange = state::selectQuality,
                         onRetry = state::retry,
+                        onOpenExternalPlayer = openExternalPlayer,
                         onRestartFromBeginning = state::restartFromBeginning,
                         onBack = {
                             if (isFullscreen) exitFullscreen() else leave()

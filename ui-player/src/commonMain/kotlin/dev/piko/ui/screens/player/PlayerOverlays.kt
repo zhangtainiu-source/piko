@@ -265,6 +265,7 @@ internal fun PlaybackErrorCard(
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
     onBack: (() -> Unit)? = null,
+    onOpenExternalPlayer: (() -> Unit)? = null,
 ) {
     Surface(
         modifier = modifier
@@ -302,6 +303,12 @@ internal fun PlaybackErrorCard(
                     TextButton(onClick = onBack) { Text(stringResource(Res.string.common_back)) }
                 }
                 FilledTonalButton(onClick = onRetry) { Text(stringResource(Res.string.common_retry)) }
+            }
+            if (onOpenExternalPlayer != null) {
+                Spacer(Modifier.height(10.dp))
+                Button(onClick = onOpenExternalPlayer) {
+                    Text(tr("用外部播放器打开", "Open in external player", "外部プレーヤーで開く", "외부 플레이어에서 열기", "使用外部播放器開啟"))
+                }
             }
         }
     }

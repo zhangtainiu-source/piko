@@ -64,4 +64,14 @@ class DirectOriginalPlaybackTest {
         assertFalse(isDirectOriginalCandidate(localOrEmpty))
         assertFalse(isDirectOriginalCandidate(localOrEmpty.copy(currentUrl = "")))
     }
+
+    @Test
+    fun avPlayerNativeContainerHelperSeparatesNativeFromLegacyFormats() {
+        for (name in listOf("movie.mp4", "CLIP.MOV", "episode.m4v", "stream.ts", "index.m3u8", "song.mp3", "audio.m4a", "lossless.flac", "noext")) {
+            assertTrue(isAvPlayerNativeOriginalName(name), name)
+        }
+        for (name in listOf("old.wmv", "CLIP.WMV", "disc.avi", "movie.mkv", "clip.flv", "legacy.rmvb", "old.rm", "video.asf", "web.webm", "dvd.vob")) {
+            assertFalse(isAvPlayerNativeOriginalName(name), name)
+        }
+    }
 }

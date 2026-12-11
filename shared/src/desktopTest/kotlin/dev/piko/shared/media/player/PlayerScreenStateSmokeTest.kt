@@ -604,6 +604,65 @@ class PlayerScreenStateSmokeTest {
         leavePlayer(state)
     }
 
+    @Test
+    fun unsupportedOriginalContainerStartsDirectlyWithTranscodeWhenPreferred() = runBlocking {
+        val wmvCloud = FakePikPakCloud(
+            origin = FakePikPakCloud.payload(1024 * 1024),
+            transcode = FakePikPakCloud.payload(512 * 1024),
+            transcodeName = "1080P",
+            fileName = "clip.wmv",
+        )
+        val wmvRepo = PikoMediaRepository(wmvCloud.provider, positions.preferences)
+        val state = withContext(stateThread) {
+            PlayerScreenState(
+                repository = wmvRepo,
+                backend = backend,
+                scope = scope,
+                initialFileId = "f1",
+                initialFileName = wmvCloud.fileName,
+                recoveryDelaysMillis = longArrayOf(20L, 40L, 80L),
+                preferTranscodeForUnsupportedOriginal = true,
+            ).apply { playlist = emptyList() }
+        }
+
+        val opened = backend.awaitOpens(1).single()
+        val target = assertIs<PlaybackTarget.Url>(opened.target)
+        assertTrue(target.isMpegTsTranscode, "非原生 WMV 有可用转码流时应跳过原画直接开播转码流")
+        assertEquals("1080P", state.autoResolvedQuality)
+        leavePlayer(state)
+    }
+
+    @Test
+    fun formatUnsupportedOriginalSkipsDirectRetryAndFallsBackToTranscode() = runBlocking {
+        val wmvCloud = FakePikPakCloud(
+            origin = FakePikPakCloud.payload(1024 * 1024),
+            transcode = FakePikPakCloud.payload(512 * 1024),
+            transcodeName = "1080P",
+            fileName = "clip.wmv",
+        )
+        val wmvRepo = PikoMediaRepository(wmvCloud.provider, positions.preferences)
+        val state = withContext(stateThread) {
+            PlayerScreenState(
+                repository = wmvRepo,
+                backend = backend,
+                scope = scope,
+                initialFileId = "f1",
+                initialFileName = wmvCloud.fileName,
+                recoveryDelaysMillis = longArrayOf(20L, 40L, 80L),
+                preferTranscodeForUnsupportedOriginal = false,
+            ).apply { playlist = emptyList() }
+        }
+
+        val first = backend.awaitOpens(1).single()
+        assertTrue(!(first.target as PlaybackTarget.Url).isMpegTsTranscode)
+        backend.emit(PlaybackBackendEvent.Error("AVFoundationErrorDomain (-11828)", formatUnsupported = true))
+
+        val opens = backend.awaitOpens(2)
+        assertEquals(2, opens.size, "后端明确返回格式不支持时应跳过直链互试直接切转码流")
+        assertTrue((opens[1].target as PlaybackTarget.Url).isMpegTsTranscode)
+        leavePlayer(state)
+    }
+
     private fun java.net.HttpURLConnection.useCode(): Int = try {
         responseCode
     } finally {

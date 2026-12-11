@@ -189,8 +189,11 @@ sealed interface PlaybackBackendEvent {
 
     data object Ended : PlaybackBackendEvent
 
-    /** 当前文件被迫中止。[detail] 是后端给出的原因，可能是英文。 */
-    data class Error(val detail: String?) : PlaybackBackendEvent
+    /** 当前文件被迫中止。[detail] 是后端给出的原因，可能是英文；[formatUnsupported] 表示容器或编码不受当前后端支持。 */
+    data class Error(
+        val detail: String?,
+        val formatUnsupported: Boolean = false,
+    ) : PlaybackBackendEvent
 }
 
 enum class PlayerAspectRatio { Fit, Crop, Stretch, RegionCrop }

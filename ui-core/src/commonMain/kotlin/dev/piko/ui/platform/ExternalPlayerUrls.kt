@@ -2,7 +2,12 @@ package dev.piko.ui.platform
 
 /** Only published player URL contracts belong here; URL is encoded as one query value. */
 fun externalPlayerUrl(player: String, source: String): String? {
+    if (player == "nPlayer") {
+        // nPlayer URL scheme 直接拼接目标流地址，不使用 ?url= 查询参数编码
+        return "nplayer-$source"
+    }
     val prefix = when (player) {
+        "Infuse" -> "infuse://x-callback-url/play?url="
         "SenPlayer" -> "senplayer://x-callback-url/play?url="
         "Rex" -> "rex://play?url="
         "VLC" -> "vlc-x-callback://x-callback-url/stream?url="
