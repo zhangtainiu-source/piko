@@ -315,6 +315,7 @@ internal fun DriveScreenContent(
         onRestoreVaultItems = events.onRestoreVaultItems,
         onLibraryConfirm = events.onRequestLibraryConfirm,
         onFindDuplicates = ::findDuplicates,
+        onAdaptInfuseCovers = events.onRequestInfuseCovers,
         onOpenSpaceMap = events.onOpenSpaceMap,
         onOpenSegmentDownload = events.onOpenSegmentDownload,
         onPrefetchQualities = events.onPrefetchQualities,
@@ -796,6 +797,7 @@ internal fun DriveScreenContent(
                                 onSelectAll = ::selectAllDisplayed,
                                 onLibraryConfirm = events.onRequestLibraryConfirm,
                                 onShowFolderProperties = ::showFolderProperties,
+                                onAdaptInfuseCovers = { events.onRequestInfuseCovers(activeFolder) },
                             )
                         },
                         onSelectViewMode = events.onSelectViewMode,

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedToggleButton
 import androidx.compose.material3.OutlinedToggleButtonDefaults
@@ -20,7 +21,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -41,8 +44,13 @@ import dev.piko.shared.naming.av.canonicalAvNameOf
 import dev.piko.shared.naming.av.parseAvForRename
 import dev.piko.shared.naming.av.withAvFlags
 import dev.piko.shared.scrape.MetaTubeService
+import dev.piko.shared.notice.PikoErrorMapper
+import dev.piko.shared.presentation.localizedName
 import dev.piko.shared.state.DriveScreenState
 import dev.piko.shared.state.FolderVaultSession
+import dev.piko.shared.state.InfuseCoverPlan
+import dev.piko.shared.state.applyInfuseFolderCovers
+import dev.piko.shared.state.planInfuseFolderCovers
 import dev.piko.ui.LocalPikoServices
 import dev.piko.ui.components.CopyTargetDialog
 import dev.piko.ui.components.DownloadLauncher
@@ -98,6 +106,7 @@ internal fun DriveDialogHost(
     onConfirmNewFolder: (String) -> Unit,
     onConfirmSingleRename: (id: String, newName: String) -> Unit,
     onBatchRenameFinished: (String) -> Unit,
+    onInfuseCoversFinished: (String) -> Unit,
     onFolderStructureAvailability: (List<FileStat>) -> String?,
     onFolderStructureFinished: (String) -> Unit,
     onShareCopied: () -> Unit,
@@ -146,6 +155,13 @@ internal fun DriveDialogHost(
                 root = dialog.root,
                 onDismiss = onDismiss,
                 onFinished = onBatchRenameFinished,
+            )
+        }
+        is DriveDialog.InfuseCovers -> {
+            InfuseCoversDialog(
+                root = dialog.root,
+                onDismiss = onDismiss,
+                onFinished = onInfuseCoversFinished,
             )
         }
         is DriveDialog.Share -> {
@@ -576,4 +592,181 @@ private fun NameInputDialog(
             onDismiss = { pendingName = null },
         )
     }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun InfuseCoversDialog(
+    root: PathBreadcrumb,
+    onDismiss: () -> Unit,
+    onFinished: (String) -> Unit,
+) {
+    val driveRepo = LocalPikoServices.current.driveRepository
+    val scope = rememberCoroutineScope()
+    var scanAttempt by remember(root.id) { mutableIntStateOf(0) }
+    var scanning by remember(root.id) { mutableStateOf(true) }
+    var scanError by remember(root.id) { mutableStateOf<String?>(null) }
+    var plan by remember(root.id) { mutableStateOf<InfuseCoverPlan?>(null) }
+    var applying by remember(root.id) { mutableStateOf(false) }
+    var progressDone by remember(root.id) { mutableIntStateOf(0) }
+
+    LaunchedEffect(root.id, scanAttempt) {
+        scanning = true
+        scanError = null
+        plan = null
+        planInfuseFolderCovers(driveRepo, root)
+            .onSuccess {
+                plan = it
+                scanning = false
+            }
+            .onFailure { err ->
+                scanError = PikoErrorMapper.failure(
+                    tr("扫描文件夹", "Scan folders", "フォルダーのスキャン", "폴더 스캔", "掃描資料夾"),
+                    err,
+                )
+                scanning = false
+            }
+    }
+
+    val folderName = root.localizedName
+    PikoDialog(
+        onDismissRequest = { if (!applying) onDismiss() },
+        title = {
+            Text(
+                tr(
+                    "适配 Infuse 封面",
+                    "Adapt Infuse covers",
+                    "Infuse カバーを最適化",
+                    "Infuse 커버 맞추기",
+                    "適配 Infuse 封面",
+                ),
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    tr(
+                        "目标目录：$folderName",
+                        "Target folder: $folderName",
+                        "対象フォルダー：$folderName",
+                        "대상 폴더: $folderName",
+                        "目標資料夾：$folderName",
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                when {
+                    scanning -> {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        Text(
+                            tr(
+                                "正在扫描子文件夹与封面图…",
+                                "Scanning subfolders and cover images…",
+                                "サブフォルダーとカバー画像をスキャンしています…",
+                                "하위 폴더와 커버 이미지를 스캔하는 중…",
+                                "正在掃描子資料夾與封面圖片…",
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    scanError != null -> {
+                        Text(
+                            scanError.orEmpty(),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    plan != null -> {
+                        val current = plan!!
+                        val skippedTotal = current.skippedAlreadyHasCover + current.skippedNoImage
+                        Text(
+                            tr(
+                                "已扫描 ${current.scannedFolderCount} 个文件夹：将为 ${current.tasks.size} 个文件夹零流量云端秒建 folder 封面副本（不修改原图文件名），跳过 $skippedTotal 个（已有封面 ${current.skippedAlreadyHasCover}，无可用图片 ${current.skippedNoImage}）。",
+                                "Scanned ${current.scannedFolderCount} folders: will create ${current.tasks.size} folder cover copies without modifying original names, skipping $skippedTotal (${current.skippedAlreadyHasCover} already have covers, ${current.skippedNoImage} have no images).",
+                                "${current.scannedFolderCount} 個のフォルダーをスキャンしました。元の画像名を変更せず ${current.tasks.size} 件の folder カバーを作成し、${skippedTotal} 件をスキップします（既存 ${current.skippedAlreadyHasCover}、画像なし ${current.skippedNoImage}）。",
+                                "${current.scannedFolderCount}개 폴더를 스캔했습니다. 원본 파일명을 유지한 채 ${current.tasks.size}개 폴더에 folder 커버를 생성하고 ${skippedTotal}개를 건너뜁니다(이미 있음 ${current.skippedAlreadyHasCover}, 이미지 없음 ${current.skippedNoImage}).",
+                                "已掃描 ${current.scannedFolderCount} 個資料夾：將為 ${current.tasks.size} 個資料夾零流量雲端秒建 folder 封面副本（不修改原圖檔名），略過 $skippedTotal 個（已有封面 ${current.skippedAlreadyHasCover}，無可用圖片 ${current.skippedNoImage}）。",
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (applying) {
+                            val total = current.tasks.size.coerceAtLeast(1)
+                            LinearProgressIndicator(
+                                progress = { progressDone.toFloat() / total.toFloat() },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Text(
+                                tr(
+                                    "正在适配 $progressDone / ${current.tasks.size}",
+                                    "Applying $progressDone / ${current.tasks.size}",
+                                    "適用中 $progressDone / ${current.tasks.size}",
+                                    "적용 중 $progressDone / ${current.tasks.size}",
+                                    "正在適配 $progressDone / ${current.tasks.size}",
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            val current = plan
+            when {
+                scanError != null -> {
+                    PikoDialogConfirm(
+                        tr("重试", "Retry", "再試行", "다시 시도", "重試"),
+                        onClick = { scanAttempt++ },
+                    )
+                }
+                current != null && current.tasks.isNotEmpty() -> {
+                    PikoDialogConfirm(
+                        tr("开始适配", "Apply covers", "適用する", "적용", "開始適配"),
+                        enabled = !applying,
+                        onClick = {
+                            if (applying) return@PikoDialogConfirm
+                            applying = true
+                            progressDone = 0
+                            scope.launch {
+                                val result = applyInfuseFolderCovers(driveRepo, current) { done, _ ->
+                                    progressDone = done
+                                }
+                                applying = false
+                                onDismiss()
+                                val summary = if (result.failedCount == 0) {
+                                    tr(
+                                        "已为 ${result.createdCount} 个文件夹适配 Infuse 封面",
+                                        "Adapted Infuse covers for ${result.createdCount} folders",
+                                        "${result.createdCount} 個のフォルダーに Infuse カバーを適用しました",
+                                        "${result.createdCount}개 폴더에 Infuse 커버를 적용했습니다",
+                                        "已為 ${result.createdCount} 個資料夾適配 Infuse 封面",
+                                    )
+                                } else {
+                                    tr(
+                                        "封面适配完成：成功 ${result.createdCount} 个，失败 ${result.failedCount} 个",
+                                        "Cover adaptation finished: ${result.createdCount} succeeded, ${result.failedCount} failed",
+                                        "カバー適用完了：成功 ${result.createdCount} 件、失敗 ${result.failedCount} 件",
+                                        "커버 적용 완료: 성공 ${result.createdCount}개, 실패 ${result.failedCount}개",
+                                        "封面適配完成：成功 ${result.createdCount} 個，失敗 ${result.failedCount} 個",
+                                    )
+                                }
+                                onFinished(summary)
+                            }
+                        },
+                    )
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                enabled = !applying,
+                shapes = ButtonDefaults.shapes(),
+            ) {
+                Text(stringResource(if (plan?.tasks?.isEmpty() == true) Res.string.common_close else Res.string.common_cancel))
+            }
+        },
+    )
 }

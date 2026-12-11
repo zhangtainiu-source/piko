@@ -550,7 +550,7 @@ class TransfersState(
                 is TransferItem.UploadBatch -> removeUploadBatch(item.batchId)
                 is TransferItem.Upload -> removeUpload(item.task.taskId)
                 is TransferItem.Instant -> removeInstant(item.record.id)
-                is TransferItem.InstantAttempt -> instantSaves.forgetAttempt(item.work.id)
+                is TransferItem.InstantAttempt -> if (instantSaves.forgetAttempt(item.work.id)) deleteDurableJob(item.work.id)
                 is TransferItem.OfflineSubmit -> offlineSubmits?.forget(item.work.id)
                 is TransferItem.Pack -> discardPack(item.job.taskId)
                 is TransferItem.Extract -> skipExtract(item.job.id)
@@ -690,7 +690,7 @@ class TransfersState(
             is TransferItem.Cloud -> deleteCloud(item.task.id)
             is TransferItem.Pack -> discardPack(item.job.taskId)
             is TransferItem.Instant -> removeInstant(item.record.id)
-            is TransferItem.InstantAttempt -> if (!instantSaves.forgetAttempt(item.work.id)) _messages.tryEmit(tr("正在保存，请待完成后再移除记录", "Saving in progress. Remove the record after completion", "保存中です。完了後に記録を削除してください", "저장 중입니다. 완료 후 기록을 삭제해 주세요", "正在儲存，請待完成後再移除記錄")) else Unit
+            is TransferItem.InstantAttempt -> if (!instantSaves.forgetAttempt(item.work.id)) _messages.tryEmit(tr("正在保存，请待完成后再移除记录", "Saving in progress. Remove the record after completion", "保存中です。完了後に記録を削除してください", "저장 중입니다. 완료 후 기록을 삭제해 주세요", "正在儲存，請待完成後再移除記錄")) else deleteDurableJob(item.work.id)
             is TransferItem.OfflineSubmit -> if (offlineSubmits?.forget(item.work.id) == false) _messages.tryEmit(tr("正在提交离线下载，请待完成后再移除记录", "Submitting cloud download. Remove the record after completion", "クラウドダウンロードを送信中です。完了後に記録を削除してください", "클라우드 다운로드 제출 중입니다. 완료 후 기록을 삭제해 주세요", "正在提交離線下載，請待完成後再移除記錄")) else Unit
             is TransferItem.UploadPreparing -> if (!uploads.forgetPreparation(item.work.id)) _messages.tryEmit(tr("正在准备上传，请待完成后再移除记录", "Preparing upload. Remove the record after completion", "アップロードを準備中です。完了後に記録を削除してください", "업로드 준비 중입니다. 완료 후 기록을 삭제해 주세요", "正在準備上傳，請待完成後再移除記錄")) else Unit
             // 提交后的解压在服务端取消不了，只能放弃还在等密码的；归档只能停止，没有删除可言
@@ -698,6 +698,13 @@ class TransfersState(
             is TransferItem.Vault -> if (item.record != null) dismissVault(item.work.id) else Unit
             is TransferItem.Write -> if (fileWrites?.forget(item.work.id) == false) _messages.tryEmit(tr("正在执行操作或撤销，请待完成后再移除记录", "Operation or undo in progress. Remove the record after completion", "操作または元に戻す処理の実行中です。完了後に記録を削除してください", "작업 또는 실행 취소 중입니다. 완료 후 기록을 삭제해 주세요", "正在執行操作或復原，請待完成後再移除記錄")) else Unit
 
+        }
+    }
+
+    private fun deleteDurableJob(workId: String) {
+        val journal = driveRepo.workJournal ?: return
+        scope.launch(Dispatchers.IO) {
+            journal.deleteJob(account, workId)
         }
     }
 

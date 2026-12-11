@@ -55,6 +55,7 @@ internal class InstantSaveExecutor(
         containerName: String? = null,
         alreadyMovedPreviews: Map<String, String> = emptyMap(),
         forceCheckExisting: Boolean = false,
+        initialRecoveryAttempts: Int = 0,
         onProgress: (done: Int, total: Int, status: String?, detail: String?) -> Unit = { _, _, _, _ -> },
     ): InstantExecutionResult {
         val preResolvedFolders = if (!targetIsFreshFolder && plan.keepStructure) {
@@ -118,6 +119,7 @@ internal class InstantSaveExecutor(
                 containerFolderId = containerName?.let { plan.target.id },
                 folders = resolvedFoldersSnapshot,
                 confirmed = snapshotConfirmed,
+                recoveryAttempts = initialRecoveryAttempts,
             )
         }
 
@@ -375,7 +377,12 @@ internal class InstantSaveExecutor(
         is IOException -> true
         is PikPakException -> {
             val code = error.httpStatus ?: 0
-            code == 408 || code == 429 || code >= 500 || code == 0
+            when {
+                code == 408 || code == 429 || code >= 500 -> true
+                // HTTP 0 且不带业务 errorCode 才视为无响应网络中断；明确携带业务错误码则不再自动恢复重试
+                code == 0 -> error.errorCode == 0
+                else -> false
+            }
         }
         else -> false
     }
@@ -434,6 +441,7 @@ internal class InstantSaveExecutor(
 
 object InstantSaveRecovery {
     private const val TAG = "InstantSaveRecovery"
+    private const val MAX_AUTO_RECOVERY_ATTEMPTS = 3
 
     suspend fun resumeInProgress(
         account: String,
@@ -457,8 +465,18 @@ object InstantSaveRecovery {
         if (pending.isEmpty()) return
         for ((_, payload) in pending) {
             if (driveRepo.currentAccount != account) return
+            if (payload.recoveryAttempts >= MAX_AUTO_RECOVERY_ATTEMPTS) {
+                PikoLog.w(TAG, "Instant save recovery attempts exhausted (${payload.recoveryAttempts}); marking failed id=${payload.attemptId}")
+                journal.saveInstantSaveJob(payload, status = WorkJobStatus.FAILED)
+                continue
+            }
             if (!saveRecords.tryClaimExecution(account, payload.attemptId)) continue
             try {
+                val nextRecoveryAttempts = payload.recoveryAttempts + 1
+                journal.saveInstantSaveJob(
+                    payload.copy(recoveryAttempts = nextRecoveryAttempts),
+                    status = WorkJobStatus.IN_PROGRESS,
+                )
                 val itemByIndex = payload.items.associateBy { it.index }
                 val allItems = payload.items.sortedBy { it.index }.map { dto ->
                     InstantFileItem(
@@ -512,6 +530,7 @@ object InstantSaveRecovery {
                     val updatedPayload = payload.copy(
                         targetFolderId = claimed.first,
                         containerFolderId = claimed.first,
+                        recoveryAttempts = nextRecoveryAttempts,
                     )
                     journal.saveInstantSaveJob(updatedPayload, status = WorkJobStatus.IN_PROGRESS)
                     PikoPathBreadcrumb(claimed.first, payload.containerFolderName)
@@ -601,6 +620,7 @@ object InstantSaveRecovery {
                     containerName = payload.containerFolderName,
                     alreadyMovedPreviews = movedPreviewsByPath,
                     forceCheckExisting = true,
+                    initialRecoveryAttempts = nextRecoveryAttempts,
                     onProgress = { done, total, status, detail ->
                         saveRecords.updateAttemptProgress(acceptedId, account, confirmedByPath.size + done, allItems.size, status, detail)
                     },

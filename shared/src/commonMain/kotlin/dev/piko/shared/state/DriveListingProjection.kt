@@ -887,7 +887,7 @@ internal class DriveListingProjection(
                     related[item.file.id].orEmpty().forEach { file -> add(DriveListItem.File(file, structure.views[file.id])) }
                 }
             }
-            files.filter { !it.isFolder && it.id !in groupedIds && it.id !in rows }
+            files.filter { !it.isFolder && it.id !in groupedIds && it.id !in rows && it.id !in structure.hiddenDuplicateCoverIds }
                 .forEach { add(DriveListItem.File(it, structure.views[it.id])) }
         }.map { if (it is DriveListItem.File) listing.decorate(it) else it }
     }

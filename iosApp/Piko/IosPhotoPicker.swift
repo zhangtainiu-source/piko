@@ -81,7 +81,11 @@ private final class PhotoPickSession: NSObject, PHPickerViewControllerDelegate, 
                 let itemDir = tempBase.appendingPathComponent("\(index)", isDirectory: true)
                 do {
                     try FileManager.default.createDirectory(at: itemDir, withIntermediateDirectories: true)
-                    let fileName = Self.resolvedFileName(suggestedName: provider.suggestedName, sourceUrl: sourceUrl)
+                    let fileName = Self.resolvedFileName(
+                        suggestedName: provider.suggestedName,
+                        sourceUrl: sourceUrl,
+                        typeIdentifier: typeId,
+                    )
                     let destUrl = itemDir.appendingPathComponent(fileName)
                     if FileManager.default.fileExists(atPath: destUrl.path) {
                         try FileManager.default.removeItem(at: destUrl)
@@ -117,18 +121,37 @@ private final class PhotoPickSession: NSObject, PHPickerViewControllerDelegate, 
         return UTType.item.identifier
     }
 
-    private static func resolvedFileName(suggestedName: String?, sourceUrl: URL) -> String {
-        let fallback = sourceUrl.lastPathComponent.isEmpty ? "media" : sourceUrl.lastPathComponent
+    private static let knownMediaExtensions: Set<String> = [
+        "jpg", "jpeg", "png", "heic", "heif", "gif", "webp", "bmp", "tiff", "tif", "dng", "raw", "avif",
+        "mp4", "mov", "m4v", "mkv", "avi", "wmv", "webm", "3gp", "3g2", "ts", "mts", "m2ts", "flv",
+        "mp3", "m4a", "aac", "wav", "flac",
+    ]
+
+    private static func resolvedFileName(suggestedName: String?, sourceUrl: URL, typeIdentifier: String) -> String {
+        let sourceExt = sourceUrl.pathExtension.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedExt = !sourceExt.isEmpty
+            ? sourceExt
+            : (UTType(typeIdentifier)?.preferredFilenameExtension ?? "")
+
+        let rawFallback = sourceUrl.lastPathComponent.isEmpty ? "media" : sourceUrl.lastPathComponent
+        let fallbackExt = (rawFallback as NSString).pathExtension.lowercased()
+        let fallback = (!fallbackExt.isEmpty || resolvedExt.isEmpty)
+            ? rawFallback
+            : "\(rawFallback).\(resolvedExt)"
+
         let sanitizedSuggested = suggestedName?
             .replacingOccurrences(of: "/", with: "_")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard let base = sanitizedSuggested, !base.isEmpty else {
             return fallback
         }
-        let ext = sourceUrl.pathExtension
-        if !ext.isEmpty && (base as NSString).pathExtension.isEmpty {
-            return "\(base).\(ext)"
+        let baseExt = (base as NSString).pathExtension.lowercased()
+        if !baseExt.isEmpty && Self.knownMediaExtensions.contains(baseExt) {
+            return base
         }
-        return base
+        if !resolvedExt.isEmpty {
+            return "\(base).\(resolvedExt)"
+        }
+        return fallback
     }
 }

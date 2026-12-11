@@ -382,7 +382,12 @@ class PikoServices(
 
     val uploadManager = PikoUploadCoordinator(clientManager, preferences, uploadSources, driveRepository, backgroundScope)
 
-    val instantSaveRecords = InstantSaveRecords(clientManager, cacheStore, backgroundScope)
+    val instantSaveRecords = InstantSaveRecords(
+        clientManager,
+        cacheStore,
+        backgroundScope,
+        workJournal = driveRepository.workJournal,
+    )
     val receivingActivity by lazy { dev.piko.shared.presentation.ReceivingActivity(instantSaveRecords, uploadManager, instantMagnetRepository.offlineSubmissions, archiveExtractSession, offlinePacks, backgroundScope) }
 
     val instantSession: InstantSession by lazy {

@@ -12,6 +12,11 @@ import dev.piko.shared.state.ArchiveJobStatus
 import dev.piko.shared.state.FileWriteCommand
 import dev.piko.shared.state.FileWriteCompletion
 import dev.piko.shared.state.FileWriteSession
+import dev.piko.shared.state.InstantSaveExecutor
+import dev.piko.shared.state.InstantSaveRecords
+import dev.piko.shared.state.InstantSaveRecovery
+import dev.piko.shared.work.DurableInstantItem
+import dev.piko.shared.work.DurableInstantSaveJobPayload
 import dev.piko.shared.work.WorkJobKind
 import dev.piko.shared.work.WorkJobStatus
 import io.github.nihildigit.pikpak.InMemorySessionStore
@@ -306,6 +311,134 @@ class DurableWorkRegressionSmokeTest {
 
             scope2.cancel()
             repo2.durableStore?.close()
+        } finally {
+            workDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `forgetAttempt removes sqlite durable instant job and prevents restart resurrection`() = smoke { scope ->
+        val workDir = Files.createTempDirectory("piko-durable-instant-forget").toFile()
+        try {
+            val server = FakePikPakServer()
+            val dstFolder = server.addFolder("dst")
+            val http = server.httpClient()
+            val provider = server.provider(makeClient(http))
+            val repo = PikoDriveRepository(
+                provider,
+                MemoryPreferences(),
+                durableDatabaseFactory = DesktopPikoTreeDatabaseFactory(workDir),
+            )
+            val journal = assertNotNull(repo.workJournal)
+            val scope1 = CoroutineScope(scope.coroutineContext + SupervisorJob())
+            val records = InstantSaveRecords(provider, null, scope1, workJournal = journal)
+            val account = "durable@piko.dev"
+            val attemptId = "attempt-forget-1"
+            val target = PikoPathBreadcrumb(dstFolder.id, dstFolder.name)
+            val item = ResolvedFile("clip.mp4", 1_000L, "GCID_CLIP")
+
+            assertNotNull(records.beginAttempt(account, "clip", target, listOf(item), id = attemptId))
+            assertTrue(
+                journal.saveInstantSaveJob(
+                    DurableInstantSaveJobPayload(
+                        attemptId = attemptId,
+                        account = account,
+                        magnet = "",
+                        title = "clip",
+                        targetFolderId = dstFolder.id,
+                        targetFolderDisplayPath = dstFolder.name,
+                        saveMode = "PHYSICAL",
+                        items = listOf(DurableInstantItem(index = 0, name = "clip.mp4", path = "clip.mp4", size = 1_000L, gcid = "GCID_CLIP")),
+                    ),
+                    status = WorkJobStatus.IN_PROGRESS,
+                ),
+            )
+            assertEquals(1, journal.loadInProgressInstantSaveJobs(account).size)
+
+            records.failStreamingAttempt(attemptId, account, "failed once")
+            assertTrue(records.forgetAttempt(attemptId))
+            awaitUntil("forgetAttempt deletes durable instant job from sqlite") {
+                journal.loadInProgressInstantSaveJobs(account).isEmpty()
+            }
+
+            InstantSaveRecovery.resumeInProgress(account, repo, InstantMagnetRepository(provider), records)
+            assertEquals(0, server.instantCreates.get(), "Removed instant-save job must stay gone across recovery")
+
+            scope1.cancel()
+            repo.durableStore?.close()
+        } finally {
+            workDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `instant save marks non-transient business error failed immediately and honors max auto recovery limit`() = smoke { scope ->
+        val workDir = Files.createTempDirectory("piko-durable-instant-limit").toFile()
+        try {
+            val server = FakePikPakServer()
+            val dstFolder = server.addFolder("dst")
+            val http = server.httpClient()
+            http.plugin(HttpSend).intercept { request ->
+                if (request.method == HttpMethod.Post && request.url.encodedPath.endsWith("/drive/v1/files")) {
+                    throw PikPakException(99, "biz_rejected", httpStatus = null, rawBody = """{"error":"biz_rejected","error_code":99}""")
+                }
+                execute(request)
+            }
+            val provider = server.provider(makeClient(http))
+            val repo = PikoDriveRepository(
+                provider,
+                MemoryPreferences(),
+                durableDatabaseFactory = DesktopPikoTreeDatabaseFactory(workDir),
+            )
+            val instantRepo = InstantMagnetRepository(provider)
+            val journal = assertNotNull(repo.workJournal)
+            val records = InstantSaveRecords(provider, null, scope, workJournal = journal)
+            val account = "durable@piko.dev"
+
+            val exec = InstantSaveExecutor(instantRepo, repo, account).execute(
+                plan = dev.piko.shared.state.InstantRetryPlan(
+                    target = PikoPathBreadcrumb(dstFolder.id, dstFolder.name),
+                    files = listOf(InstantFileItem(ResolvedFile("bad.mp4", 100L, "GCID_BAD"), true)),
+                    names = emptyMap(),
+                    keepStructure = false,
+                    receipt = dev.piko.shared.data.InstantSaveReceipt(account, dstFolder.id),
+                ),
+                submitted = listOf(InstantFileItem(ResolvedFile("bad.mp4", 100L, "GCID_BAD"), true)),
+                targetIsFreshFolder = false,
+                reference = false,
+                previewed = emptyMap(),
+                referenceSource = null,
+                ledgerSource = null,
+                parentId = null,
+                attemptId = "attempt-biz-fail",
+                title = "bad",
+            )
+            assertTrue(exec.response.isFailure)
+            assertTrue(journal.loadInProgressInstantSaveJobs(account).isEmpty(), "Business error with non-zero errorCode must transition to FAILED instead of staying IN_PROGRESS")
+
+            // Exceeding recoveryAttempts limit transitions IN_PROGRESS -> FAILED without invoking instantCreate
+            val exhaustedId = "attempt-exhausted"
+            assertTrue(
+                journal.saveInstantSaveJob(
+                    DurableInstantSaveJobPayload(
+                        attemptId = exhaustedId,
+                        account = account,
+                        magnet = "",
+                        title = "exhausted",
+                        targetFolderId = dstFolder.id,
+                        targetFolderDisplayPath = dstFolder.name,
+                        saveMode = "PHYSICAL",
+                        items = listOf(DurableInstantItem(index = 0, name = "exhausted.mp4", path = "exhausted.mp4", size = 100L, gcid = "GCID_EXH")),
+                        recoveryAttempts = 3,
+                    ),
+                    status = WorkJobStatus.IN_PROGRESS,
+                ),
+            )
+            InstantSaveRecovery.resumeInProgress(account, repo, instantRepo, records)
+            assertTrue(journal.loadInProgressInstantSaveJobs(account).isEmpty(), "Exhausted durable job must become FAILED")
+            assertEquals(0, server.instantCreates.get(), "Exhausted durable job must not retry instantCreate")
+
+            repo.durableStore?.close()
         } finally {
             workDir.deleteRecursively()
         }

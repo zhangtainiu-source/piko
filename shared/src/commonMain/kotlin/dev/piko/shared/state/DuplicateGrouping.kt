@@ -228,14 +228,22 @@ private fun identicalGroups(files: List<Pair<ScannedFile, DuplicateFile>>): List
     val groups = ArrayList<DuplicateGroup>()
     for ((key, members) in buckets) {
         if (members.size <= 1) continue
-        val kept = members.minWith(KEEP_ORDER)
-        val rest = ArrayList<DuplicateFile>(members.size - 1)
-        for (i in 0 until members.size) {
-            val candidate = members[i]
+        // 若同一目录中已有同内容的非 folder.* 原图，则将 Infuse 目录封面副本 `folder.*` 排除出重复清理组
+        val nonCoverDirs = members.filterNot { isInfuseFolderCoverName(it.name) }.mapTo(HashSet()) { it.folderPath }
+        val effectiveMembers = if (nonCoverDirs.isEmpty()) {
+            members
+        } else {
+            members.filterNot { isInfuseFolderCoverName(it.name) && it.folderPath in nonCoverDirs }
+        }
+        if (effectiveMembers.size <= 1) continue
+        val kept = effectiveMembers.minWith(KEEP_ORDER)
+        val rest = ArrayList<DuplicateFile>(effectiveMembers.size - 1)
+        for (i in 0 until effectiveMembers.size) {
+            val candidate = effectiveMembers[i]
             if (candidate !== kept) rest.add(candidate)
         }
         rest.sortWith(KEEP_ORDER)
-        val rows = ArrayList<DuplicateRow>(members.size)
+        val rows = ArrayList<DuplicateRow>(effectiveMembers.size)
         rows.add(DuplicateRow(kept))
         for (i in 0 until rest.size) {
             rows.add(DuplicateRow(rest[i]))

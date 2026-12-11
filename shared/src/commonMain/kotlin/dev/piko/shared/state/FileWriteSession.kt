@@ -17,6 +17,8 @@ import io.github.nihildigit.pikpak.TaskPhase
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -120,6 +122,13 @@ class FileWriteSession(
             repository.changes.state.value.undo[it]?.status == DriveChangeJournal.UndoStatus.RUNNING
         }) return false
         _works.update { it.filterNot { item -> item.id == id } }
+        if (work.command is FileWriteCommand.Copy) {
+            repository.workJournal?.let { journal ->
+                scope.launch(Dispatchers.IO) {
+                    journal.deleteJob(work.account, "copy-${work.id}")
+                }
+            }
+        }
         return true
     }
 

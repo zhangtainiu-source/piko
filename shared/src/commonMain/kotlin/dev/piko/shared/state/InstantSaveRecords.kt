@@ -9,6 +9,8 @@ import dev.piko.shared.log.logFailure
 import dev.piko.shared.log.logFolder
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -51,6 +53,7 @@ class InstantSaveRecords(
     private val store: PikoCacheStore?,
     private val scope: CoroutineScope,
     private val now: () -> Long = { Clock.System.now().toEpochMilliseconds() },
+    private val workJournal: dev.piko.shared.work.PikoWorkJournal? = null,
 ) {
     private val _records = MutableStateFlow<List<InstantSaveRecord>>(emptyList())
 
@@ -135,8 +138,15 @@ class InstantSaveRecords(
     }
 
     fun forgetAttempt(id: String): Boolean {
-        if (_attempts.value.any { it.id == id && it.isRunning }) return false
+        val target = _attempts.value.firstOrNull { it.id == id }
+        if (target?.isRunning == true) return false
         _attempts.update { all -> all.filterNot { it.id == id } }
+        val targetAccount = target?.account ?: clientProvider.currentClient.value?.account
+        if (workJournal != null && !targetAccount.isNullOrBlank()) {
+            scope.launch(Dispatchers.IO) {
+                workJournal.deleteJob(targetAccount, id)
+            }
+        }
         return true
     }
 

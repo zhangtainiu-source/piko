@@ -24,6 +24,7 @@ import androidx.compose.material.icons.outlined.HighQuality
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.OndemandVideo
+import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.PieChart
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.RemoveCircleOutline
@@ -182,6 +183,9 @@ object DriveActions {
 
     fun viewSpaceMap(onClick: () -> Unit) =
         SheetAction(Icons.Outlined.PieChart, tr("查看空间分布", "View space usage", "ストレージ内訳を表示", "공간 분포 보기", "檢視空間分佈"), onClick, group = ActionGroup.Manage)
+
+    fun adaptInfuseCovers(onClick: () -> Unit) =
+        SheetAction(Icons.Outlined.PhotoLibrary, tr("适配 Infuse 封面", "Adapt Infuse covers", "Infuse カバーを最適化", "Infuse 커버 맞추기", "適配 Infuse 封面"), onClick, group = ActionGroup.Manage)
 
     fun vault(onClick: () -> Unit) = SheetAction(Icons.Outlined.Inventory2, tr("归档", "Archive", "アーカイブ", "보관", "歸檔"), onClick, group = ActionGroup.Manage)
 

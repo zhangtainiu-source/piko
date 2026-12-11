@@ -180,4 +180,18 @@ class DuplicateGroupingTest {
         assertNull(releaseYear("[Group] Title - 03 [2160p][AB2019CD].mkv"))
         assertTrue(seasonFromDirectories(listOf("进击的巨人 第三季", "Subs")) == 3)
     }
+
+    @Test
+    fun `identical Infuse folder cover in same directory is excluded while cross-folder copies still flag`() {
+        val origA = file("actor/AVOP-009/poster.jpg", hash = "IMG_HASH", size = 240_000)
+        val coverA = file("actor/AVOP-009/folder.jpg", hash = "IMG_HASH", size = 240_000)
+        // 同目录下仅 origA 与 coverA，应被 Infuse 封面豁免规则忽略
+        assertTrue(findDuplicates(listOf(origA, coverA)).identical.isEmpty())
+
+        // 跨目录仍存在另一份完全相同的原图时，两目录原图互重正常检出，但同目录 folder.jpg 不额外干扰
+        val origB = file("backup/AVOP-009-copy.jpg", hash = "IMG_HASH", size = 240_000)
+        val report = findDuplicates(listOf(origA, coverA, origB))
+        val group = report.identical.single()
+        assertEquals(setOf(origA.file.id, origB.file.id), group.rows.map { it.file.id }.toSet())
+    }
 }

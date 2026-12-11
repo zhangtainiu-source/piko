@@ -16,6 +16,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -164,5 +165,58 @@ class DriveListingTest {
         } finally {
             scope.cancel()
         }
+    }
+
+    @Test
+    fun `cover images and extra images stay visible while redundant folder cover copy is hidden`() {
+        val avVideo = FileStat(
+            kind = FileKind.FILE, id = "v-av", name = "AVOP-009_60fps_LTX.mp4",
+            size = "7200000000", hash = "HASH_V1", mimeType = "video/mp4",
+        )
+        val pairedCover = FileStat(
+            kind = FileKind.FILE, id = "img-av", name = "AVOP-009.jpg",
+            size = "250000", hash = "HASH_IMG1", mimeType = "image/jpeg",
+        )
+        val unrelatedPhoto = FileStat(
+            kind = FileKind.FILE, id = "img-extra", name = "scene-still.png",
+            size = "180000", hash = "HASH_IMG2", mimeType = "image/png",
+        )
+        val redundantFolderCover = FileStat(
+            kind = FileKind.FILE, id = "img-folder-dup", name = "folder.jpg",
+            size = "250000", hash = "HASH_IMG1", mimeType = "image/jpeg",
+        )
+        val files = listOf(avVideo, pairedCover, unrelatedPhoto, redundantFolderCover)
+        val structure = analyzeDriveFolder(files)
+
+        assertFalse(pairedCover.id in structure.attachedTo, "同名/同番号封面图不再被静默吞掉")
+        assertFalse(pairedCover.id in structure.secondaryIds)
+        assertFalse(unrelatedPhoto.id in structure.secondaryIds, "视频多于图片时普通配图也不折叠进次要文件")
+        assertEquals(setOf(redundantFolderCover.id), structure.hiddenDuplicateCoverIds)
+
+        val groupedIds = buildDriveItems(files, structure, hideFolded = true) { true }
+            .filterIsInstance<DriveListItem.File>()
+            .map { it.file.id }
+            .toSet()
+        assertEquals(setOf(avVideo.id, pairedCover.id, unrelatedPhoto.id), groupedIds)
+
+        val orderedIds = buildOrderedDriveItems(files, structure, hideFolded = true) { true }
+            .filterIsInstance<DriveListItem.File>()
+            .map { it.file.id }
+            .toSet()
+        assertEquals(setOf(avVideo.id, pairedCover.id, unrelatedPhoto.id), orderedIds)
+
+        // 若目录内没有同内容原图，孤立的 folder.jpg 必须继续保持可见
+        val orphanFolderCover = FileStat(
+            kind = FileKind.FILE, id = "img-orphan-folder", name = "folder.jpg",
+            size = "320000", hash = "HASH_ORPHAN", mimeType = "image/jpeg",
+        )
+        val orphanFiles = listOf(avVideo, orphanFolderCover)
+        val orphanStructure = analyzeDriveFolder(orphanFiles)
+        assertTrue(orphanStructure.hiddenDuplicateCoverIds.isEmpty())
+        val orphanVisible = buildOrderedDriveItems(orphanFiles, orphanStructure, hideFolded = true) { true }
+            .filterIsInstance<DriveListItem.File>()
+            .map { it.file.id }
+            .toSet()
+        assertEquals(setOf(avVideo.id, orphanFolderCover.id), orphanVisible)
     }
 }

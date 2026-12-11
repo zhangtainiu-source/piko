@@ -295,6 +295,7 @@ data class DurableInstantSaveJobPayload(
     val freshlyCreatedFolderIds: List<String> = emptyList(),
     val confirmed: Map<Int, String> = emptyMap(),
     val pendingRenames: Map<Int, String> = emptyMap(),
+    val recoveryAttempts: Int = 0,
 )
 
 @Serializable

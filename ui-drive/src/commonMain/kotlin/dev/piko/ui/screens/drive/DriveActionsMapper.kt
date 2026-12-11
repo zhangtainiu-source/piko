@@ -131,6 +131,7 @@ internal class DriveItemActionIntents(
     val onRestoreVaultItems: (List<FileStat>) -> Unit,
     val onLibraryConfirm: (LibraryConfirm) -> Unit,
     val onFindDuplicates: (PathBreadcrumb) -> Unit,
+    val onAdaptInfuseCovers: ((PathBreadcrumb) -> Unit)? = null,
     val onOpenSpaceMap: ((String, String) -> Unit)?,
     val onOpenSegmentDownload: (FileStat) -> Unit,
     val onPrefetchQualities: (String) -> Unit,
@@ -548,6 +549,7 @@ internal fun buildDriveOperations(
         findDuplicates = if (intents.isWorkspaceBrowser) ({ intents.onFindDuplicates(PathBreadcrumb(file.id, file.name)) }) else null,
         canonicalNameFolder = if (library == null) ({ intents.onNameByCode(listOf(file)) }) else null,
         viewSpaceMap = if (commands.viewSpaceMap && intents.onOpenSpaceMap != null) ({ intents.onOpenSpaceMap.invoke(file.id, file.name) }) else null,
+        adaptInfuseCovers = if (intents.isWorkspaceBrowser && library == null && !file.isVaulted && !file.isLocal && !file.isImportPreview && intents.onAdaptInfuseCovers != null) ({ intents.onAdaptInfuseCovers.invoke(PathBreadcrumb(file.id, file.name)) }) else null,
         downloadSegment = { intents.onOpenSegmentDownload(file) },
         prepareQualities = { intents.onPrefetchQualities(file.id) },
         copySource = { intents.onCopySource(file) },
@@ -609,6 +611,7 @@ internal fun buildDriveBackgroundActions(
     onSelectAll: () -> Unit,
     onLibraryConfirm: (LibraryConfirm) -> Unit,
     onShowFolderProperties: () -> Unit,
+    onAdaptInfuseCovers: (() -> Unit)? = null,
 ): List<SheetAction> = buildList {
     DriveViewMode.entries.forEach { mode ->
         add(
@@ -666,6 +669,9 @@ internal fun buildDriveBackgroundActions(
         }
     }
     add(SheetAction(Icons.Outlined.SelectAll, tr("全选", "Select all", "すべて選択", "모두 선택", "全選"), onSelectAll, group = ActionGroup.Select))
+    if (place == CommandPlace.FOLDER && onAdaptInfuseCovers != null) {
+        add(DriveActions.adaptInfuseCovers(onAdaptInfuseCovers))
+    }
     addAll(libraryPageActions(state.libraryView, state.files.isEmpty(), onLibraryConfirm) { state.files.map { it.id } })
     add(DriveActions.properties(onShowFolderProperties))
 }

@@ -185,6 +185,8 @@ internal class IosPlaybackBackend(
     val rotationDegrees: Int get() = currentRotationDegrees
 
     private var audioOnlyMode by mutableStateOf(false)
+    var videoRenderBlackScreenDetected by mutableStateOf(false)
+        private set
 
     private var audioSelectionGroup: AVMediaSelectionGroup? = null
     private var subtitleSelectionGroup: AVMediaSelectionGroup? = null
@@ -211,6 +213,7 @@ internal class IosPlaybackBackend(
     private var lastPlayCommandMark: TimeSource.Monotonic.ValueTimeMark? = null
     private var hasEnteredPlaying = false
     private var autoResumeAttemptsBeforePlaying = 0
+    private var playingWithoutVideoStartMark: TimeSource.Monotonic.ValueTimeMark? = null
 
     private var currentItem: AVPlayerItem? = null
     private var wrappedUrl: WrappedAvPlayerUrl? = null
@@ -641,6 +644,26 @@ internal class IosPlaybackBackend(
                 }
             }
         }
+        val activeVideoPlaying = !audioOnlyMode &&
+            readyEmitted &&
+            !isSeeking &&
+            player.timeControlStatus == AVPlayerTimeControlStatusPlaying
+        if (!activeVideoPlaying) {
+            playingWithoutVideoStartMark = null
+        } else if (positionMillis >= BLACK_SCREEN_MIN_POSITION_MS) {
+            val (pw, ph) = item.presentationSize.useContents { width to height }
+            if (pw.isFinite() && ph.isFinite() && pw > 0.0 && ph > 0.0) {
+                playingWithoutVideoStartMark = null
+                if (videoRenderBlackScreenDetected) videoRenderBlackScreenDetected = false
+            } else {
+                val mark = playingWithoutVideoStartMark ?: TimeSource.Monotonic.markNow().also {
+                    playingWithoutVideoStartMark = it
+                }
+                if (mark.elapsedNow().inWholeMilliseconds >= BLACK_SCREEN_DETECT_MS) {
+                    videoRenderBlackScreenDetected = true
+                }
+            }
+        }
         val aheadSec = if (loadedEndSec != null && posSec.isFinite() && posSec >= 0.0) {
             (loadedEndSec - posSec).coerceAtLeast(0.0)
         } else {
@@ -880,6 +903,8 @@ internal class IosPlaybackBackend(
         lastPlayCommandMark = null
         hasEnteredPlaying = false
         autoResumeAttemptsBeforePlaying = 0
+        playingWithoutVideoStartMark = null
+        videoRenderBlackScreenDetected = false
         positionMillis = 0L
         durationMillis = 0L
         bufferedPositionMillis = 0L
@@ -925,6 +950,8 @@ internal class IosPlaybackBackend(
         const val STALLED_RECOVERY_DELAY_MS = 400L
         const val PLAY_COMMAND_GRACE_MS = 800L
         const val MAX_INITIAL_AUTO_RESUME_ATTEMPTS = 3
+        const val BLACK_SCREEN_MIN_POSITION_MS = 1_200L
+        const val BLACK_SCREEN_DETECT_MS = 1_800L
         val FORMAT_UNSUPPORTED_ERROR_CODES = setOf(-11828L, -11829L, -11822L, -11838L)
     }
 }

@@ -233,7 +233,7 @@ private val AVPLAYER_NATIVE_MEDIA_EXTENSIONS = setOf(
 )
 
 /** 判断文件名后缀是否为 Apple `AVPlayer` 原生可解封装格式（无后缀时保守视为原生）。 */
-internal fun isAvPlayerNativeOriginalName(name: String): Boolean {
+fun isAvPlayerNativeOriginalName(name: String): Boolean {
     val fileName = name.substringAfterLast('/')
     val dot = fileName.lastIndexOf('.')
     if (dot < 0 || dot == fileName.lastIndex) return true

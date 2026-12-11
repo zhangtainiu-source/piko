@@ -3,16 +3,28 @@
 package dev.piko.ui.ios
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -31,12 +43,18 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import dev.piko.data.auth.PlayerGestureDefaults
 import dev.piko.shared.i18n.tr
+import dev.piko.shared.media.PlayableMediaKind
+import dev.piko.shared.media.isAvPlayerNativeOriginalName
+import dev.piko.shared.media.mediaKindOf
 import dev.piko.shared.media.player.IosSileroVadLoader
 import dev.piko.shared.media.player.PlayerScreenState
 import dev.piko.shared.media.player.SubtitleStylePrefs
 import dev.piko.ui.LocalPikoServices
 import dev.piko.ui.ObserveMessages
+import dev.piko.ui.platform.IosNonNativeChoice
 import dev.piko.ui.platform.LocalPikoPlatform
+import dev.piko.ui.platform.chooseIosNonNativeAction
+import dev.piko.ui.platform.launchIosExternalPlayer
 import dev.piko.ui.screens.drive.DriveActions
 import dev.piko.ui.screens.player.CustomizablePlayerTopBar
 import dev.piko.ui.screens.player.ListenScreen
@@ -52,7 +70,180 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import platform.Foundation.NSFileManager
 import platform.UIKit.UIApplication
+import platform.UIKit.UIPasteboard
 import kotlin.math.abs
+
+/**
+ * iOS 播放入口：
+ * - 对于云端非 Apple 原生封装容器（如 `.wmv` / `.avi` / `.rmvb` / `.flv` 等），先弹出原生外部播放器选择框，
+ *   避免进入内置播放器等待报错，同时保留「用内置播放器尝试」兜底；
+ * - 其余或用户选择内置尝试时进入 [IosBuiltInVideoPlayerScreen]。
+ */
+@Composable
+internal fun IosVideoPlayerScreen(
+    initialFileId: String,
+    initialFileName: String,
+    initialLocalPath: String? = null,
+    initialStartMillis: Long? = null,
+    onBackClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val services = LocalPikoServices.current
+    val platform = LocalPikoPlatform.current
+    val shouldPromptExternal = remember(initialFileId, initialLocalPath, initialFileName, platform.externalPlayer) {
+        initialLocalPath == null &&
+            platform.externalPlayer != null &&
+            mediaKindOf(initialFileName) == PlayableMediaKind.Video &&
+            !isAvPlayerNativeOriginalName(initialFileName)
+    }
+    var proceedBuiltIn by remember(initialFileId) { mutableStateOf(!shouldPromptExternal) }
+    if (proceedBuiltIn) {
+        IosBuiltInVideoPlayerScreen(
+            initialFileId = initialFileId,
+            initialFileName = initialFileName,
+            initialLocalPath = initialLocalPath,
+            initialStartMillis = initialStartMillis,
+            onBackClick = onBackClick,
+            modifier = modifier,
+        )
+        return
+    }
+
+    var promptNonce by remember(initialFileId) { mutableIntStateOf(0) }
+    var loadingLink by remember(initialFileId) { mutableStateOf(false) }
+    var errorNotice by remember(initialFileId) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(initialFileId, promptNonce) {
+        loadingLink = false
+        errorNotice = null
+        val (choice, playerName) = chooseIosNonNativeAction(initialFileName)
+        when (choice) {
+            IosNonNativeChoice.TRY_BUILT_IN -> {
+                proceedBuiltIn = true
+            }
+            IosNonNativeChoice.CANCELLED -> {
+                onBackClick()
+            }
+            IosNonNativeChoice.OPEN_PLAYER, IosNonNativeChoice.COPY_LINK -> {
+                loadingLink = true
+                val url = services.mediaRepository.fetchDownloadUrl(initialFileId).getOrNull()
+                    ?.takeIf { it.isNotBlank() }
+                loadingLink = false
+                if (url == null) {
+                    errorNotice = tr(
+                        "未能获取外部播放器直链",
+                        "Failed to get direct link for external player",
+                        "外部プレーヤー用のリンクを取得できませんでした",
+                        "외부 플레이어용 직접 링크를 가져올 수 없습니다",
+                        "無法取得外部播放器直連連結",
+                    )
+                } else if (choice == IosNonNativeChoice.COPY_LINK) {
+                    UIPasteboard.generalPasteboard.string = url
+                    onBackClick()
+                } else {
+                    val opened = launchIosExternalPlayer(requireNotNull(playerName), url)
+                    if (opened) {
+                        onBackClick()
+                    } else {
+                        errorNotice = tr(
+                            "无法打开所选外部播放器，请确认已安装或改用复制链接",
+                            "Unable to open the selected external player. Verify it is installed or copy the link",
+                            "選択した外部プレーヤーを開けません。インストール状態を確認するかリンクをコピーしてください",
+                            "선택한 외부 플레이어를 열 수 없습니다. 설치 여부를 확인하거나 링크 복사를 이용해 주세요",
+                            "無法開啟所選外部播放器，請確認已安裝或改用複製連結",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    Box(modifier = modifier.fillMaxSize().background(Color.Black)) {
+        PlayerTheme {
+            when {
+                loadingLink -> {
+                    Column(
+                        modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        CircularProgressIndicator(color = Color.White)
+                        Text(
+                            text = tr(
+                                "正在获取外部播放器直链…",
+                                "Fetching direct link for external player…",
+                                "外部プレーヤー用リンクを取得中…",
+                                "외부 플레이어 링크 가져오는 중…",
+                                "正在取得外部播放器直連連結…",
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White,
+                        )
+                    }
+                }
+                errorNotice != null -> {
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(horizontal = 24.dp)
+                            .widthIn(max = 380.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color(0xE61C1D22),
+                        tonalElevation = 6.dp,
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                text = initialFileName,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Color.White,
+                            )
+                            Text(
+                                text = errorNotice.orEmpty(),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color(0xCCFFFFFF),
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(onClick = { promptNonce++ }) {
+                                    Text(
+                                        tr(
+                                            "重选外部播放器",
+                                            "Choose player",
+                                            "再選択",
+                                            "다시 선택",
+                                            "重選外部播放器",
+                                        ),
+                                    )
+                                }
+                                TextButton(onClick = { proceedBuiltIn = true }) {
+                                    Text(
+                                        tr(
+                                            "内置尝试",
+                                            "Try built-in",
+                                            "内蔵で試す",
+                                            "기본 시도",
+                                            "內建嘗試",
+                                        ),
+                                        color = Color(0xCCFFFFFF),
+                                    )
+                                }
+                                TextButton(onClick = onBackClick) {
+                                    Text(
+                                        tr("返回", "Back", "戻る", "뒤로", "返回"),
+                                        color = Color(0xCCFFFFFF),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 /**
  * iOS 自定义内置播放器页面：
@@ -63,7 +254,7 @@ import kotlin.math.abs
  *   亮度/音量手势、防息屏与沉浸状态栏/方向控制。
  */
 @Composable
-internal fun IosVideoPlayerScreen(
+private fun IosBuiltInVideoPlayerScreen(
     initialFileId: String,
     initialFileName: String,
     initialLocalPath: String? = null,
@@ -414,6 +605,7 @@ internal fun IosVideoPlayerScreen(
                         baseFileActions
                     }
                 }
+                var blackScreenNoticeDismissed by remember(state.fileId, state.currentQuality) { mutableStateOf(false) }
                 Box(modifier = modifier.fillMaxSize().background(Color.Black)) {
                     // 保持 IosVideoSurface 在视频分支中始终稳定存在，避免进出 PiP 重建导致 AVPlayerLayer 失效
                     IosVideoSurface(
@@ -509,6 +701,81 @@ internal fun IosVideoPlayerScreen(
                             SnackbarHost(hostState = snackbarHostState)
                         },
                     )
+                    if (!state.isAudioFile &&
+                        !showListen &&
+                        !state.isImage &&
+                        state.errorMessage == null &&
+                        backend.videoRenderBlackScreenDetected &&
+                        !blackScreenNoticeDismissed
+                    ) {
+                        PlayerTheme {
+                            Surface(
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .padding(horizontal = 24.dp)
+                                    .widthIn(max = 380.dp),
+                                shape = RoundedCornerShape(16.dp),
+                                color = Color(0xE61C1D22),
+                                tonalElevation = 6.dp,
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(20.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    Text(
+                                        text = tr(
+                                            "检测到当前视频无画面",
+                                            "No video picture detected",
+                                            "映像が表示されていません",
+                                            "동영상 화면이 감지되지 않습니다",
+                                            "偵測到目前影片無畫面",
+                                        ),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = Color.White,
+                                    )
+                                    Text(
+                                        text = tr(
+                                            "此视频编码可能不被 iOS 内置播放器支持，建议切换画质或用外部播放器打开",
+                                            "This video codec may not be supported by the iOS built-in player. Switch quality or open in an external player.",
+                                            "この動画コーデックは iOS 内蔵プレーヤーに非対応の可能性があります。画質を切り替えるか外部プレーヤーで開いてください。",
+                                            "이 동영상 코덱은 iOS 기본 플레이어에서 지원되지 않을 수 있습니다. 화질을 변경하거나 외부 플레이어로 열어 보세요.",
+                                            "此影片編碼可能不被 iOS 內建播放器支援，建議切換畫質或使用外部播放器開啟",
+                                        ),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = Color(0xCCFFFFFF),
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        if (openExternalPlayer != null) {
+                                            Button(onClick = openExternalPlayer) {
+                                                Text(
+                                                    tr(
+                                                        "用外部播放器打开",
+                                                        "Open in external player",
+                                                        "外部プレーヤーで開く",
+                                                        "외부 플레이어로 열기",
+                                                        "使用外部播放器開啟",
+                                                    ),
+                                                )
+                                            }
+                                        }
+                                        TextButton(onClick = { blackScreenNoticeDismissed = true }) {
+                                            Text(
+                                                tr(
+                                                    "忽略继续播",
+                                                    "Dismiss",
+                                                    "無視して続行",
+                                                    "무시하고 계속",
+                                                    "忽略並繼續播放",
+                                                ),
+                                                color = Color(0xCCFFFFFF),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

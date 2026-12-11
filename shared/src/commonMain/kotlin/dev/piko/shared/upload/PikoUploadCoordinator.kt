@@ -604,8 +604,16 @@ class PikoUploadCoordinator(
     }
 
     fun forgetPreparation(id: String): Boolean {
-        if (_preparations.value.any { it.id == id && it.isRunning }) return false
+        val target = _preparations.value.firstOrNull { it.id == id }
+        if (target?.isRunning == true) return false
         _preparations.update { all -> all.filterNot { it.id == id } }
+        val prepAccount = target?.account ?: clientProvider.currentClient.value?.account
+        val journal = driveRepository.workJournal
+        if (journal != null && !prepAccount.isNullOrBlank()) {
+            scope.launch(Dispatchers.IO) {
+                journal.deleteJob(prepAccount, id)
+            }
+        }
         return true
     }
     fun preparationBlockReason(selection: UploadSelection, parentId: String, snapshot: List<UploadPreparation> = _preparations.value): String? {

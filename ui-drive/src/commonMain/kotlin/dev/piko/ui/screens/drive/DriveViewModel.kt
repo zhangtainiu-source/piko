@@ -114,6 +114,8 @@ internal sealed interface DriveDialog {
 
     data class CanonicalFolder(val root: PathBreadcrumb) : DriveDialog
 
+    data class InfuseCovers(val root: PathBreadcrumb) : DriveDialog
+
     data class Share(val files: List<FileStat>) : DriveDialog
 
     data class Move(val targetIds: Set<String>) : DriveDialog
@@ -343,6 +345,15 @@ internal class DriveViewModel(
 
     fun requestCanonicalFolder(root: PathBreadcrumb) {
         activeDialog = DriveDialog.CanonicalFolder(root)
+    }
+
+    fun requestInfuseCovers(root: PathBreadcrumb) {
+        activeDialog = DriveDialog.InfuseCovers(root)
+    }
+
+    fun onInfuseCoversFinished(message: String) {
+        if (state.isSelectionMode) state.exitSelection()
+        if (message.isNotBlank()) _effects.tryEmit(DriveUiEffect.ShowSnackbar(message))
     }
 
     fun confirmSingleRename(fileId: String, newName: String) {
