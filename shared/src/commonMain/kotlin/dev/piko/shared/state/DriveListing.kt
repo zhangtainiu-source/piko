@@ -162,19 +162,19 @@ private const val FLAT_BLOCK_MAX = 2
 fun analyzeDriveFolder(files: List<FileStat>): DriveStructure {
     val regular = files.filterNot(FileStat::isFolder)
     val secondaryFolders = files.filter { it.isFolder && isSecondaryFolderName(it.name) }.map { it.id }
-    if (regular.isEmpty()) {
-        return DriveStructure(emptyList(), emptyList(), secondaryFolders.toSet(), emptyMap(), emptyMap())
-    }
     val redundantCoverIds = redundantInfuseFolderCoverIds(regular)
-    val batch = analyzeMediaBatch(regular.map { it.toMediaFileInput() })
+    val visibleRegular = if (redundantCoverIds.isEmpty()) regular else regular.filterNot { it.id in redundantCoverIds }
+    if (visibleRegular.isEmpty()) {
+        return DriveStructure(emptyList(), emptyList(), secondaryFolders.toSet(), emptyMap(), emptyMap(), hiddenDuplicateCoverIds = redundantCoverIds)
+    }
+    val batch = analyzeMediaBatch(visibleRegular.map { it.toMediaFileInput() })
     val secondaryReasonByIndex = batch.secondary.associate { it.index to it.reason }
-    // 「全部」视图中保留普通图片正常显示（不再折进次要文件），仅过滤明确广告图与同目录冗余的 `folder.*` 封面副本
-    val secondaryIds = regular.indices.filter { idx ->
+    // 「全部」视图中保留普通图片正常显示（不再折进次要文件），仅过滤明确广告图
+    val secondaryIds = visibleRegular.indices.filter { idx ->
         if (batch.roles[idx] != FileRole.SECONDARY) return@filter false
-        val stat = regular[idx]
-        if (stat.id in redundantCoverIds) return@filter false
+        val stat = visibleRegular[idx]
         !(stat.fileCategory() == FileCategory.IMAGE && secondaryReasonByIndex[idx] != SecondaryReason.AD)
-    }.map { regular[it].id }
+    }.map { visibleRegular[it].id }
     val attachedTo = buildMap {
         batch.works.forEach { work ->
             work.sections.forEach { section ->
@@ -182,27 +182,27 @@ fun analyzeDriveFolder(files: List<FileStat>): DriveStructure {
                     entry.files.forEach { file ->
                         file.attachments
                             .filter { it.kind != AttachmentKind.COVER }
-                            .forEach { put(regular[it.index].id, regular[file.index].id) }
+                            .forEach { put(visibleRegular[it.index].id, visibleRegular[file.index].id) }
                     }
                     // 同一内容的其他版本挂在体积最大的那个下面，列表里只占一行，点开播放最大的
-                    entry.versionsOfPrimary().forEach { put(regular[it.index].id, regular[entry.primary.index].id) }
+                    entry.versionsOfPrimary().forEach { put(visibleRegular[it.index].id, visibleRegular[entry.primary.index].id) }
                 }
             }
         }
     }
-    val attachments = attachmentBlocks(batch, regular)
+    val attachments = attachmentBlocks(batch, visibleRegular)
     val workBlocks = if (batch.works.any { it.kind != WorkKind.UNKNOWN }) {
-        val rawWorkBlocks = buildBlocks(batch, regular)
+        val rawWorkBlocks = buildBlocks(batch, visibleRegular)
         val inWorkBlocks = rawWorkBlocks.flatMapTo(HashSet()) { it.fileIds }
         val secondarySet = secondaryIds.toHashSet()
-        val releasedIds = regular.mapNotNull { file ->
-            file.id.takeIf { it !in inWorkBlocks && it !in attachedTo && it !in secondarySet && it !in redundantCoverIds }
+        val releasedIds = visibleRegular.mapNotNull { file ->
+            file.id.takeIf { it !in inWorkBlocks && it !in attachedTo && it !in secondarySet }
         }
         if (releasedIds.isEmpty()) {
             rawWorkBlocks
         } else {
-            val posById = HashMap<String, Int>(regular.size * 2)
-            regular.forEachIndexed { index, stat -> posById.putIfAbsentCompat(stat.id, index) }
+            val posById = HashMap<String, Int>(visibleRegular.size * 2)
+            visibleRegular.forEachIndexed { index, stat -> posById.putIfAbsentCompat(stat.id, index) }
             val existingOthers = rawWorkBlocks.firstOrNull { it.id == OTHERS_BLOCK_ID }
             if (existingOthers != null) {
                 val mergedIds = (existingOthers.fileIds + releasedIds).distinct().sortedBy { posById[it] ?: Int.MAX_VALUE }
@@ -216,8 +216,8 @@ fun analyzeDriveFolder(files: List<FileStat>): DriveStructure {
         }
     } else if (attachments.isNotEmpty()) {
         val secondarySet = secondaryIds.toHashSet()
-        val primaryIds = regular.mapNotNull { file ->
-            file.id.takeIf { it !in attachedTo && it !in secondarySet && it !in redundantCoverIds }
+        val primaryIds = visibleRegular.mapNotNull { file ->
+            file.id.takeIf { it !in attachedTo && it !in secondarySet }
         }
         if (primaryIds.isEmpty()) emptyList() else {
             val otherFilesLabel = tr("其他文件", "Other files", "その他のファイル", "기타 파일", "其他檔案")
@@ -227,7 +227,7 @@ fun analyzeDriveFolder(files: List<FileStat>): DriveStructure {
         emptyList()
     }
     val blocks = workBlocks + attachments
-    val views = if (blocks.isEmpty()) emptyMap() else withoutCollidingStandalone(buildViews(batch, regular), batch, regular)
+    val views = if (blocks.isEmpty()) emptyMap() else withoutCollidingStandalone(buildViews(batch, visibleRegular), batch, visibleRegular)
     return DriveStructure(
         blocks = blocks,
         secondaryIds = secondaryIds,
@@ -457,7 +457,7 @@ fun buildDriveItems(
     hideFolded: Boolean,
     isExpanded: (DriveBlock) -> Boolean,
 ): List<DriveListItem> {
-    val byId = files.associateBy { it.id }
+    val byId = files.filterNot { !it.isFolder && it.id in structure.hiddenDuplicateCoverIds }.associateBy { it.id }
     val hasPreviewFiles = files.any { !it.isFolder && it.isImportPreview }
     val folders = files.filter { it.isFolder && (it.isImportPreview || !(hideFolded && it.id in structure.foldedIds)) }
     val (previewSecondaryIds, existingSecondaryIds) = if (hasPreviewFiles) {
