@@ -25,7 +25,7 @@ class ClipboardImageNamingTest {
             extensions = listOf(".JPEG", "jpg"),
             timestampTag = "20261213_213000",
         )
-        assertEquals(listOf("ACZD-169.jpeg", "ACZD-169_3.jpg"), names)
+        assertEquals(listOf("ACZD-169_3.jpeg", "ACZD-169_4.jpg"), names)
     }
 
     @Test
@@ -37,7 +37,7 @@ class ClipboardImageNamingTest {
             extensions = listOf("jpg", "png"),
             timestampTag = "20261213_213000",
         )
-        assertEquals(listOf("paste_20261213_213000_2.jpg", "paste_20261213_213000.png"), names)
+        assertEquals(listOf("paste_20261213_213000_2.jpg", "paste_20261213_213000_3.png"), names)
     }
 
     @Test

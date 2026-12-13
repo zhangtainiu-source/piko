@@ -23,7 +23,11 @@ fun resolvePastedImageFileNames(
     timestampTag: String = currentPasteTimestampTag(),
 ): List<String> {
     if (extensions.isEmpty()) return emptyList()
-    val occupied = existingFileNames.mapTo(HashSet()) { it.lowercase() }
+    val occupiedFullNames = existingFileNames.mapTo(HashSet()) { it.lowercase() }
+    val occupiedImageStems = HashSet<String>()
+    for (name in existingFileNames) {
+        imageStemLowerOrNull(name)?.let { occupiedImageStems += it }
+    }
     var hasFolderCover = existingFileNames.any { isInfuseFolderCoverName(it) }
     val safeTag = timestampTag.ifBlank { "image" }
     val fallbackBase = "paste_$safeTag"
@@ -32,16 +36,26 @@ fun resolvePastedImageFileNames(
     return buildList(extensions.size) {
         for (rawExt in extensions) {
             val ext = normalizePastedImageExtension(rawExt)
-            val chosen = if (!isRootFolder && !hasFolderCover) {
+            val (stem, fileName) = if (!isRootFolder && !hasFolderCover) {
                 hasFolderCover = true
-                pickUniqueFileName("folder", ext, occupied)
+                pickUniqueFileName("folder", ext, occupiedFullNames, occupiedImageStems)
             } else {
-                pickUniqueFileName(folderBase, ext, occupied)
+                pickUniqueFileName(folderBase, ext, occupiedFullNames, occupiedImageStems)
             }
-            occupied += chosen.lowercase()
-            add(chosen)
+            occupiedFullNames += fileName.lowercase()
+            occupiedImageStems += stem.lowercase()
+            add(fileName)
         }
     }
+}
+
+private fun imageStemLowerOrNull(name: String): String? {
+    val fileName = name.substringAfterLast('/')
+    val dot = fileName.lastIndexOf('.')
+    if (dot <= 0 || dot == fileName.lastIndex) return null
+    val ext = fileName.substring(dot + 1).lowercase()
+    if (ext !in INFUSE_COVER_IMAGE_EXTENSIONS) return null
+    return fileName.substring(0, dot).lowercase()
 }
 
 private fun normalizePastedImageExtension(raw: String): String {
@@ -49,13 +63,23 @@ private fun normalizePastedImageExtension(raw: String): String {
     return if (cleaned in INFUSE_COVER_IMAGE_EXTENSIONS) cleaned else "jpg"
 }
 
-private fun pickUniqueFileName(base: String, ext: String, occupiedLower: Set<String>): String {
-    val first = "$base.$ext"
-    if (first.lowercase() !in occupiedLower) return first
+private fun pickUniqueFileName(
+    base: String,
+    ext: String,
+    occupiedFullNames: Set<String>,
+    occupiedImageStems: Set<String>,
+): Pair<String, String> {
+    val firstFile = "$base.$ext"
+    if (base.lowercase() !in occupiedImageStems && firstFile.lowercase() !in occupiedFullNames) {
+        return base to firstFile
+    }
     var index = 2
     while (true) {
-        val candidate = "${base}_$index.$ext"
-        if (candidate.lowercase() !in occupiedLower) return candidate
+        val candidateStem = "${base}_$index"
+        val candidateFile = "$candidateStem.$ext"
+        if (candidateStem.lowercase() !in occupiedImageStems && candidateFile.lowercase() !in occupiedFullNames) {
+            return candidateStem to candidateFile
+        }
         index++
     }
 }

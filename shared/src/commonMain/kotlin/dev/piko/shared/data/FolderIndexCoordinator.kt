@@ -346,6 +346,9 @@ internal class FolderIndexCoordinator(
             if (!isActivationTokenCurrent(token)) return@withPikoLock null
             val previous = dataAccount.value
             if (previous == account && accountBindingReady) return@withPikoLock null
+            if (previous != null && previous != account) {
+                ctx.accountSessionRevision.update { it + 1 }
+            }
             if (previous == null && accountBindingReady && ctx.treeDatabaseFactory == null) {
                 dataAccount.value = account
                 return@withPikoLock null

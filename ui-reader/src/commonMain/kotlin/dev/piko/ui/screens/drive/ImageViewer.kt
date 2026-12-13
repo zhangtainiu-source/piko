@@ -814,7 +814,7 @@ private fun ViewerControlCapsule(
 @Composable
 private fun ViewerPreview(
     file: FileStat,
-    onPreviewReady: () -> Unit,
+    onPreviewReady: () -> Unit = {},
 ) {
     val platform = LocalPikoPlatform.current
     val context = LocalPlatformContext.current

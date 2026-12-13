@@ -336,7 +336,9 @@ class BrowserContextSmokeTest {
             assertTrue(firstTabState.acceptsActions, "同账号重建客户端实例后，当前标签页应保持有效")
 
             // 退出登录再重新登录同一账号时，旧标签页必须安全失效
+            val sessionBeforeLogout = repository.accountSessionRevision
             accounts.currentClient.value = null
+            awaitUntil("退出登录推进会话代次") { repository.accountSessionRevision > sessionBeforeLogout }
             accounts.currentClient.value = server.client(account = "a@piko.dev")
             assertFalse(firstTabState.acceptsActions, "退出并重新登录产生新会话后，旧标签页状态应失效")
         } finally {
