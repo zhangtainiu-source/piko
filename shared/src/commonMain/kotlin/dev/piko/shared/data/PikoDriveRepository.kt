@@ -241,6 +241,8 @@ open class PikoDriveRepository(
     private val _clientRevision = MutableStateFlow(0L)
     final override val clientRevision: StateFlow<Long> = _clientRevision.asStateFlow()
 
+    private val _accountSessionRevision = MutableStateFlow(0L)
+
     private val ctx = DriveRepoContext(
         clientManager = clientManager,
         preferences = preferences,
@@ -251,6 +253,7 @@ open class PikoDriveRepository(
         backgroundScope = backgroundScope,
         folderChanges = _folderChanges,
         clientRevision = _clientRevision,
+        accountSessionRevision = _accountSessionRevision,
         vaultAccessor = { vault },
         clearChangesJournal = { changes.clear() },
     )
@@ -361,9 +364,8 @@ open class PikoDriveRepository(
 
     override fun writeAccess(expectedAccount: String): DriveWriteAccess? = clientManager.currentClient.value
         ?.takeIf { it.account == expectedAccount }?.let { asked -> DriveWriteAccess(asked.account, asked, this, vaultForClient(asked)) }
-    internal val currentClientInstance: PikPakClient? get() = clientManager.currentClient.value
+    internal val accountSessionRevision: Long get() = _accountSessionRevision.value
     internal fun isCurrentClient(asked: PikPakClient): Boolean = clientManager.currentClient.value === asked
-    internal fun isSameClient(asked: PikPakClient?): Boolean = clientManager.currentClient.value === asked
     override fun historyAccess(expectedAccount: String): HistoryWriteAccess? = clientManager.currentClient.value
         ?.takeIf { it.account == expectedAccount }?.let(::HistoryWriteAccess)
     internal fun applyWriteChange(account: String, change: DriveChange, notifyChange: Boolean = true) =

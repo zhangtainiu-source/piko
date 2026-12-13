@@ -341,6 +341,16 @@ interface UploadPicker {
     /** 从系统相册多选图片与视频；不支持独立相册选择器的平台返回 null，界面自动隐藏该入口。 */
     @Composable
     fun rememberPhotosLauncher(onPicked: (List<String>) -> Unit): (() -> Unit)? = null
+
+    /**
+     * 从系统剪贴板直接读取图片并导入上传；不支持剪贴板图片粘贴的平台返回 null，界面自动隐藏该入口。
+     * [resolveFileNames] 在读取到剪贴板图片扩展名列表后回调，返回与每张图片一一对应的目标文件名。
+     */
+    @Composable
+    fun rememberPasteImagesLauncher(
+        resolveFileNames: (extensions: List<String>) -> List<String>,
+        onPicked: (List<String>) -> Unit,
+    ): (() -> Unit)? = null
 }
 
 /**

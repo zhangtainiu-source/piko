@@ -29,6 +29,7 @@ import dev.piko.data.auth.AppLanguage
 import dev.piko.shared.i18n.tr
 import dev.piko.shared.log.PikoLog
 import dev.piko.shared.storage.IosAppDirectories
+import dev.piko.shared.upload.AppDirectoryUploadImporter
 import dev.piko.shared.upload.importIosUploadDocument
 import dev.piko.shared.upload.importIosUploadFolder
 import dev.piko.ui.adaptive.FormFactor
@@ -61,6 +62,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.io.Buffer
 import kotlinx.io.buffered
 import kotlinx.io.files.Path
 import kotlinx.io.files.SystemFileSystem
@@ -125,6 +127,9 @@ import platform.UIKit.UIDocumentPickerDelegateProtocol
 import platform.UIKit.UIDocumentPickerMode
 import platform.UIKit.UIDocumentPickerViewController
 import platform.UIKit.UIFont
+import platform.UIKit.UIImage
+import platform.UIKit.UIImageJPEGRepresentation
+import platform.UIKit.UIImagePNGRepresentation
 import platform.UIKit.UIKeyboardWillHideNotification
 import platform.UIKit.UIKeyboardWillShowNotification
 import platform.UIKit.UIPasteboard
@@ -132,6 +137,7 @@ import platform.UIKit.popoverPresentationController
 import platform.darwin.NSObject
 import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
+import platform.posix.memcpy
 import kotlin.concurrent.Volatile
 import kotlin.math.roundToInt
 
@@ -407,6 +413,60 @@ class IosPikoPlatform(
                             }
                         },
                     )
+                }
+            }
+        }
+
+        @Composable
+        override fun rememberPasteImagesLauncher(
+            resolveFileNames: (extensions: List<String>) -> List<String>,
+            onPicked: (List<String>) -> Unit,
+        ): (() -> Unit)? {
+            val scope = rememberCoroutineScope()
+            val latestResolve = androidx.compose.runtime.rememberUpdatedState(resolveFileNames)
+            val latestOnPicked = androidx.compose.runtime.rememberUpdatedState(onPicked)
+            return remember {
+                pasteImages@{
+                    val clipboardImages = readClipboardImages()
+                    if (clipboardImages.isEmpty()) {
+                        presentPlatformAlert(
+                            tr("剪贴板中没有图片", "No image in clipboard", "クリップボードに画像がありません", "클립보드에 이미지가 없습니다", "剪貼簿中沒有圖片"),
+                        )
+                        return@pasteImages
+                    }
+                    val names = latestResolve.value(clipboardImages.map { it.second })
+                    scope.launch {
+                        val imported = mutableListOf<String>()
+                        var failed = 0
+                        withContext(Dispatchers.IO) {
+                            val importer = AppDirectoryUploadImporter(
+                                directories.downloads,
+                                Path(directories.caches, "upload-imports").toString(),
+                            )
+                            clipboardImages.forEachIndexed { index, (bytes, ext) ->
+                                val fileName = names.getOrNull(index)?.takeIf { it.isNotBlank() } ?: "paste_${index + 1}.$ext"
+                                val uri = try {
+                                    importer.importFile(fileName, uploadImportLimitBytes) {
+                                        Buffer().apply { write(bytes) }
+                                    }
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Throwable) {
+                                    failed++
+                                    PikoLog.w("Upload", "Failed to import pasted iOS clipboard image (limitBytes=$uploadImportLimitBytes)", e)
+                                    null
+                                }
+                                if (uri != null) imported += uri
+                            }
+                        }
+                        if (imported.isNotEmpty()) {
+                            latestOnPicked.value(imported)
+                        } else if (failed > 0) {
+                            presentPlatformAlert(
+                                tr("无法导入剪贴板图片（可能超出大小限制或无法读取）", "Unable to import clipboard image; it may exceed the size limit or be unreadable", "クリップボードの画像を読み込めません（サイズ上限を超えているか読み取れません）", "클립보드 이미지를 가져올 수 없습니다(크기 제한 초과 또는 읽기 불가)", "無法匯入剪貼簿圖片（可能超出大小限制或無法讀取）"),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -897,6 +957,71 @@ private class IosFolderPickerDelegate(
         }
         job.invokeOnCompletion { lease.release() }
     }
+}
+
+private fun readClipboardImages(): List<Pair<ByteArray, String>> {
+    val pasteboard = UIPasteboard.generalPasteboard
+    val rawPriority = listOf(
+        "public.jpeg" to "jpg",
+        "public.png" to "png",
+        "org.webmproject.webp" to "webp",
+        "com.compuserve.gif" to "gif",
+        "public.heic" to "heic",
+        "public.heif" to "heif",
+        "public.bmp" to "bmp",
+    )
+    val result = mutableListOf<Pair<ByteArray, String>>()
+    val items = pasteboard.items
+    for (entry in items) {
+        val map = entry as? Map<*, *> ?: continue
+        var extracted: Pair<ByteArray, String>? = null
+        for ((uti, ext) in rawPriority) {
+            val data = map[uti] as? NSData
+            if (data != null && data.length > 0uL) {
+                val bytes = data.toByteArray()
+                if (bytes.isNotEmpty()) {
+                    extracted = bytes to ext
+                    break
+                }
+            }
+        }
+        if (extracted == null) {
+            val image = map.values.firstNotNullOfOrNull { it as? UIImage }
+            if (image != null) {
+                extracted = encodeUiImage(image)
+            }
+        }
+        if (extracted != null) result += extracted
+    }
+    if (result.isNotEmpty()) return result
+
+    val fallbackImages = pasteboard.images?.filterIsInstance<UIImage>().orEmpty()
+    for (image in fallbackImages) {
+        encodeUiImage(image)?.let { result += it }
+    }
+    if (result.isNotEmpty()) return result
+
+    pasteboard.image?.let(::encodeUiImage)?.let { result += it }
+    return result
+}
+
+private fun encodeUiImage(image: UIImage): Pair<ByteArray, String>? {
+    val jpeg = UIImageJPEGRepresentation(image, 0.92)?.toByteArray()
+    if (jpeg != null && jpeg.isNotEmpty()) return jpeg to "jpg"
+    val png = UIImagePNGRepresentation(image)?.toByteArray()
+    if (png != null && png.isNotEmpty()) return png to "png"
+    return null
+}
+
+private fun NSData.toByteArray(): ByteArray {
+    val size = length.toInt()
+    if (size <= 0) return ByteArray(0)
+    val src = bytes ?: return ByteArray(0)
+    val output = ByteArray(size)
+    output.usePinned { pinned ->
+        memcpy(pinned.addressOf(0), src, length)
+    }
+    return output
 }
 
 private fun cleanupPickedPhotoTempDir(filePath: String) {

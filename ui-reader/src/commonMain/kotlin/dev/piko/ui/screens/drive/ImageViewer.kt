@@ -116,13 +116,19 @@ import com.github.panpf.zoomimage.subsampling.TileState
 import dev.piko.download.DownloadStatus
 import dev.piko.shared.data.LeasedFile
 import dev.piko.shared.data.LocalLocation
+import dev.piko.shared.data.ThumbnailClarity
 import dev.piko.shared.i18n.tr
 import dev.piko.shared.state.driveItemName
 import dev.piko.ui.LocalPikoServices
+import dev.piko.ui.components.IMAGE_EXPECTED_BYTES_KEY
+import dev.piko.ui.components.IMAGE_PARALLEL_FETCH_THREADS_KEY
 import dev.piko.ui.components.LocalPointerSource
 import dev.piko.ui.components.MediaLoadingIndicator
 import dev.piko.ui.components.PikoSheet
 import dev.piko.ui.components.TooltipIconButton
+import dev.piko.ui.components.buildThumbnailImageRequest
+import dev.piko.ui.components.isUpgradedThumbnailClarityUrl
+import dev.piko.ui.components.originalImageDiskCacheKey
 import dev.piko.ui.components.previewImageCoverUrl
 import dev.piko.ui.components.rememberDownloadLauncher
 import dev.piko.ui.components.trackPointerSource
@@ -237,12 +243,20 @@ fun ImageViewerSurface(
                     ?: return@launch
                 prefetchedFullUrls[id] = resolvedUrl
                 val model = platform.resolveCoilModel(resolvedUrl)
+                val stableDiskKey = originalImageDiskCacheKey(adjacent.id, adjacent.hash, resolvedUrl)
                 @OptIn(ExperimentalCoilApi::class)
                 val request = ImageRequest.Builder(context)
                     .data(model)
                     .memoryCachePolicy(CachePolicy.DISABLED)
                     .diskCachePolicy(CachePolicy.ENABLED)
                     .decoderFactory(BlackholeDecoder.Factory())
+                    .apply {
+                        if (stableDiskKey != null) {
+                            diskCacheKey(stableDiskKey)
+                            extras[IMAGE_PARALLEL_FETCH_THREADS_KEY] = 2
+                            extras[IMAGE_EXPECTED_BYTES_KEY] = adjacent.sizeBytes
+                        }
+                    }
                     .build()
                 loader.enqueue(request)
             }
@@ -798,12 +812,72 @@ private fun ViewerControlCapsule(
 }
 
 @Composable
-private fun ViewerPreview(file: FileStat) {
+private fun ViewerPreview(
+    file: FileStat,
+    onPreviewReady: () -> Unit,
+) {
     val platform = LocalPikoPlatform.current
-    val cover = file.previewImageCoverUrl().ifBlank { file.params["local_path"].orEmpty() }
-    if (cover.isBlank()) return
-    val model = remember(platform, cover) { platform.resolveCoilModel(cover) }
-    AsyncImage(model, file.name, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+    val context = LocalPlatformContext.current
+    val remoteCover = file.previewImageCoverUrl()
+    val localCover = file.params["local_path"].orEmpty()
+    if (remoteCover.isBlank() && localCover.isBlank()) return
+
+    if (remoteCover.isNotBlank()) {
+        val stableId = file.hash.ifBlank { file.id }
+        val standardRequest = remember(context, platform, remoteCover, stableId) {
+            buildThumbnailImageRequest(
+                context = context,
+                platform = platform,
+                rawModel = remoteCover,
+                clarity = ThumbnailClarity.STANDARD,
+                allowHighResUpgrade = false,
+                stableId = stableId,
+            )
+        }
+        val canUpgradeTo2048 = remember(remoteCover) {
+            isUpgradedThumbnailClarityUrl(remoteCover, ThumbnailClarity.HIGH)
+        }
+        val highResRequest = remember(context, platform, remoteCover, stableId, canUpgradeTo2048) {
+            if (canUpgradeTo2048) {
+                buildThumbnailImageRequest(
+                    context = context,
+                    platform = platform,
+                    rawModel = remoteCover,
+                    clarity = ThumbnailClarity.HIGH,
+                    allowHighResUpgrade = true,
+                    stableId = stableId,
+                )
+            } else {
+                null
+            }
+        }
+        AsyncImage(
+            model = standardRequest,
+            contentDescription = file.name,
+            contentScale = ContentScale.Fit,
+            onSuccess = { onPreviewReady() },
+            modifier = Modifier.fillMaxSize(),
+        )
+        if (highResRequest != null) {
+            // 原图加载期间先叠一层 720/2048 高清预览（共享缩略图缓存），失败时静默由底层标准图兜底
+            AsyncImage(
+                model = highResRequest,
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                onSuccess = { onPreviewReady() },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    } else {
+        val model = remember(platform, localCover) { platform.resolveCoilModel(localCover) }
+        AsyncImage(
+            model = model,
+            contentDescription = file.name,
+            contentScale = ContentScale.Fit,
+            onSuccess = { onPreviewReady() },
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
 }
 
 @Composable
@@ -824,6 +898,7 @@ private fun ZoomableImagePage(
     var fullUrl by remember(file.id) { mutableStateOf<String?>(null) }
     var ready by remember(file.id) { mutableStateOf(false) }
     var hasImage by remember(file.id) { mutableStateOf(false) }
+    var hasPreview by remember(file.id) { mutableStateOf(false) }
     var failedUrl by remember(file.id) { mutableStateOf<String?>(null) }
     var fallbackTried by remember(file.id) { mutableStateOf(false) }
     LaunchedEffect(file.id, services) {
@@ -857,7 +932,7 @@ private fun ZoomableImagePage(
         } else ready = true
     }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        if (!hasImage) ViewerPreview(file)
+        if (!hasImage) ViewerPreview(file) { hasPreview = true }
         fullUrl?.let { url ->
             // Replacing the URL disposes the old loader, decoder and all gesture/keyboard jobs.
             key(file.id, url) {
@@ -912,12 +987,22 @@ private fun ZoomableImagePage(
                         .collect { if (it && fullUrl == url) failedUrl = url }
                 }
                 val model = remember(platform, url) { platform.resolveCoilModel(url) }
-                val request = remember(context, model) {
+                val stableDiskKey = remember(file.id, file.hash, url) {
+                    originalImageDiskCacheKey(file.id, file.hash, url)
+                }
+                val request = remember(context, model, stableDiskKey, file.sizeBytes) {
                     ImageRequest.Builder(context).data(model)
                         // ZoomImage supplies a constraints size resolver: the base bitmap is only
                         // viewport-sized, while subsampling reuses the disk-cached original.
                         .memoryCachePolicy(CachePolicy.DISABLED)
                         .diskCachePolicy(CachePolicy.ENABLED)
+                        .apply {
+                            if (stableDiskKey != null) {
+                                diskCacheKey(stableDiskKey)
+                                extras[IMAGE_PARALLEL_FETCH_THREADS_KEY] = 4
+                                extras[IMAGE_EXPECTED_BYTES_KEY] = file.sizeBytes
+                            }
+                        }
                         .build()
                 }
                 CoilZoomAsyncImage(
@@ -976,6 +1061,6 @@ private fun ZoomableImagePage(
                 )
             }
         }
-        if (!ready) MediaLoadingIndicator(Modifier.align(Alignment.Center))
+        if (!ready && !hasPreview) MediaLoadingIndicator(Modifier.align(Alignment.Center))
     }
 }

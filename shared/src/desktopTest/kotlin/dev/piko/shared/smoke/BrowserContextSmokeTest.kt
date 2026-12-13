@@ -331,9 +331,14 @@ class BrowserContextSmokeTest {
             firstTabState.load()
             awaitUntil("首标签页加载成功") { !firstTabState.isLoading && firstTabState.files.any { it.name == "ready.mp4" } }
 
-            // 退出再重新登录同一账号产生新客户端实例时，旧页面必须安全失效
+            // 同账号未退登时重建客户端实例（如切换内置代理），当前标签页应保持有效以便自动重查
             accounts.currentClient.value = server.client(account = "a@piko.dev")
-            assertFalse(firstTabState.acceptsActions, "重新登录更换客户端实例后，旧标签页状态应失效")
+            assertTrue(firstTabState.acceptsActions, "同账号重建客户端实例后，当前标签页应保持有效")
+
+            // 退出登录再重新登录同一账号时，旧标签页必须安全失效
+            accounts.currentClient.value = null
+            accounts.currentClient.value = server.client(account = "a@piko.dev")
+            assertFalse(firstTabState.acceptsActions, "退出并重新登录产生新会话后，旧标签页状态应失效")
         } finally {
             repository.enterAccount(null)
             directory.deleteRecursively()

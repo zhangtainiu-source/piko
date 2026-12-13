@@ -117,6 +117,11 @@ class InstantSession(
         _pendingCompletions.update { pending -> pending.filterNot { it.id == id } }
     }
 
+    /** 确认并清理编号不晚于 [id] 的所有已积压完成回执，避免批量提交后底部消息栏逐条回放旧通知。 */
+    fun acknowledgeCompletionsUpTo(id: Long) {
+        _pendingCompletions.update { pending -> pending.filter { it.id > id } }
+    }
+
     fun clear() {
         completionEpoch.update { it + 1 }
         ownedDrafts.value.forEach(InstantDraft::cancelForAccountLeave)

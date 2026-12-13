@@ -18,7 +18,7 @@ import dev.piko.shared.scrape.MetaTubeService
 import dev.piko.shared.storage.IosAppDirectories
 import dev.piko.shared.storage.SandboxPaths
 import dev.piko.shared.sync.PortableSyncCipher
-import dev.piko.shared.upload.createIosUploadSources
+import dev.piko.shared.upload.createIosManagedUploadSources
 import dev.piko.ui.PikoServices
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -100,7 +100,7 @@ fun createIosServices(
         clientManager = clientManager,
         mediaRepository = mediaRepository,
         downloadManager = downloadManager,
-        uploadSources = createIosUploadSources(directories),
+        uploadSources = createIosManagedUploadSources(directories),
         cacheStore = cacheStore,
         treeDatabaseFactory = IosPikoTreeDatabaseFactory(SandboxPaths.resolveDirectory(directories.caches, "drive-tree")),
         durableDatabaseFactory = IosPikoTreeDatabaseFactory(SandboxPaths.resolveDirectory(directories.support, "work")),

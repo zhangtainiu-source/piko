@@ -56,6 +56,7 @@ import dev.piko.shared.state.GallerySession
 import dev.piko.shared.state.InstantSheetState
 import dev.piko.shared.upload.UploadSelection
 import dev.piko.shared.upload.isUploading
+import dev.piko.shared.upload.resolvePastedImageFileNames
 import dev.piko.ui.ImageViewerRequest
 import dev.piko.ui.LocalDetachedImageViewer
 import dev.piko.ui.LocalPikoServices
@@ -142,6 +143,7 @@ internal class DriveViewEvents(
     val onPickFiles: () -> Unit,
     val onPickFolder: () -> Unit,
     val onPickPhotos: (() -> Unit)? = null,
+    val onPasteImages: (() -> Unit)? = null,
     val onOpenLink: (String) -> Unit,
     val onOpenAddLink: () -> Unit,
     val onOpenMobileGoToPath: () -> Unit,
@@ -409,9 +411,23 @@ fun DriveScreen(
     val downloadingFileIds by viewModel.downloadingFileIds.collectAsStateWithLifecycle()
 
     val latestActiveFolder by rememberUpdatedState(activeFolder)
+    val latestFiles by rememberUpdatedState(state.files)
     val pickFiles = platform.uploadPicker.rememberFilesLauncher { viewModel.upload(UploadSelection(files = it), latestActiveFolder) }
     val pickFolder = platform.uploadPicker.rememberFolderLauncher { viewModel.upload(UploadSelection(folders = listOf(it)), latestActiveFolder) }
     val pickPhotos = platform.uploadPicker.rememberPhotosLauncher { viewModel.upload(UploadSelection(files = it), latestActiveFolder) }
+    val pasteImages = platform.uploadPicker.rememberPasteImagesLauncher(
+        resolveFileNames = { extensions ->
+            val folder = latestActiveFolder
+            val existing = (driveRepo.cachedFiles(folder.id, state.sortOrder).orEmpty() + latestFiles).map { it.name }
+            resolvePastedImageFileNames(
+                folderName = folder.name,
+                isRootFolder = folder.id.isEmpty(),
+                existingFileNames = existing,
+                extensions = extensions,
+            )
+        },
+        onPicked = { viewModel.upload(UploadSelection(files = it), latestActiveFolder) },
+    )
     val pickLocalFolder = platform.rememberLocalFolderLauncher { path, name -> viewModel.completeLocalMount(path, name) }
     val mountAction = pickLocalFolder?.let { launch ->
         SheetAction(Icons.Outlined.Storage, tr("挂载本地文件夹", "Mount local folder", "ローカルフォルダーをマウント", "로컬 폴더 마운트", "掛載本機資料夾"), {
@@ -576,6 +592,7 @@ fun DriveScreen(
         onPickFiles = { pickFiles() },
         onPickFolder = { pickFolder() },
         onPickPhotos = pickPhotos,
+        onPasteImages = pasteImages,
         onOpenLink = ::openLink,
         onOpenAddLink = ::openAddLink,
         onOpenMobileGoToPath = viewModel::openMobileGoToPath,

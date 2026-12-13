@@ -880,4 +880,39 @@ class InstantFlowSmokeTest {
             sessionScope.cancel()
         }
     }
+
+    @Test
+    fun `acknowledgeCompletionsUpTo clears older queued completions while keeping newer ones`() = smoke { scope ->
+        val server = FakePikPakServer()
+        val m1 = "magnet:?xt=urn:btih:" + "1".repeat(40)
+        val m2 = "magnet:?xt=urn:btih:" + "2".repeat(40)
+        val m3 = "magnet:?xt=urn:btih:" + "3".repeat(40)
+        server.indexMagnet(m1, resourceListBody("A", listOf(Triple("A.mkv", 1024L, "GCIDA1"))))
+        server.indexMagnet(m2, resourceListBody("B", listOf(Triple("B.mkv", 1024L, "GCIDB2"))))
+        server.indexMagnet(m3, resourceListBody("C", listOf(Triple("C.mkv", 1024L, "GCIDC3"))))
+        val target = server.addFolder("Batch")
+        val rig = Rig(server, MemoryPreferences(), scope)
+        rig.openInDrive(target)
+        val session = InstantSession(
+            newState = { sessionScope, link -> rig.sheet(sessionScope, link) },
+            newScope = { CoroutineScope(scope.coroutineContext + SupervisorJob()) },
+        )
+        try {
+            val draft = session.openDraft(m1)
+            for (link in listOf(m1, m2, m3)) {
+                val editor = draft.state
+                if (editor.input != link) editor.updateInput(link)
+                awaitUntil("等待磁力解析完成：$link") { editor.canSaveSelection }
+                editor.saveSelection()
+            }
+            awaitUntil("三条完成回执入队") { session.pendingCompletions.value.size == 3 }
+            val ids = session.pendingCompletions.value.map { it.id }
+            session.acknowledgeCompletionsUpTo(ids[1])
+            assertEquals(listOf(ids[2]), session.pendingCompletions.value.map { it.id })
+            session.acknowledgeCompletionsUpTo(ids[2])
+            assertTrue(session.pendingCompletions.value.isEmpty())
+        } finally {
+            session.clear()
+        }
+    }
 }

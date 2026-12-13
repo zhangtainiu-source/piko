@@ -17,6 +17,26 @@ import platform.posix.*
 fun createIosUploadSources(directories: IosAppDirectories): AppDirectoryUploadSources =
     AppDirectoryUploadSources(directories.downloads, IosUploadFileAccess)
 
+/**
+ * 运行时上传源包装：保留 [createIosUploadSources] 行为，并在所有任务都不再引用某条
+ * `piko-app-upload:imports/<uuid>/...` 一次性导入副本时自动删除本地暂存文件，避免长期占用文稿目录空间。
+ */
+fun createIosManagedUploadSources(directories: IosAppDirectories): PikoUploadSources =
+    IosManagedUploadSources(
+        managedRoot = directories.downloads,
+        delegate = createIosUploadSources(directories),
+    )
+
+private class IosManagedUploadSources(
+    private val managedRoot: String,
+    private val delegate: AppDirectoryUploadSources,
+) : PikoUploadSources by delegate {
+    override fun release(uri: String) {
+        delegate.release(uri)
+        runCatching { cleanupManagedImportFile(managedRoot, uri) }
+    }
+}
+
 private object IosUploadFileAccess : UploadFileAccess {
     override fun modifiedAtMs(path: String): Long {
         val fd = openRegular(path)

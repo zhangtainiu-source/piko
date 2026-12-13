@@ -2,20 +2,26 @@ package dev.piko.ui.image
 
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
+import coil3.annotation.ExperimentalCoilApi
 import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
-import coil3.network.ktor3.KtorNetworkFetcherFactory
+import coil3.network.DeDupeConcurrentRequestStrategy
+import coil3.network.NetworkFetcher
 import dev.piko.shared.memory.PikoMemoryGovernor
 import dev.piko.shared.memory.cacheBudget
+import dev.piko.shared.network.cleanupStaleParallelTempDir
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.io.files.Path as KxPath
 import okio.Path.Companion.toPath
+import platform.Foundation.NSTemporaryDirectory
 import platform.Foundation.NSURL
 
-private const val IOS_IMAGE_DISK_CACHE_BYTES = 64L * 1024L * 1024L
+private const val IOS_IMAGE_DISK_CACHE_BYTES = 160L * 1024L * 1024L
 private const val IOS_IMAGE_BASE_MEMORY_BYTES = 64L * 1024L * 1024L
 
 internal fun createIosLocalImageGuardInterceptor(
@@ -39,10 +45,15 @@ internal fun createIosLocalImageGuardInterceptor(
  *
  * 客户端由宿主持有；必须在创建第一个图片请求之前调用一次。
  */
+@OptIn(ExperimentalCoilApi::class)
 fun installIosImageLoader(
     httpClient: HttpClient,
     imageCacheDir: String? = null,
 ) {
+    val parallelPartsDir = KxPath("${NSTemporaryDirectory().trimEnd('/')}/piko-img-parts")
+    CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+        cleanupStaleParallelTempDir(parallelPartsDir)
+    }
     SingletonImageLoader.setSafe { context ->
         val memoryCache = MemoryCache.Builder()
             .maxSizeBytes(PikoMemoryGovernor.Shared.policy.value.cacheBudget(IOS_IMAGE_BASE_MEMORY_BYTES))
@@ -58,7 +69,12 @@ fun installIosImageLoader(
             .memoryCache { memoryCache }
             .components {
                 add(createIosLocalImageGuardInterceptor())
-                add(KtorNetworkFetcherFactory(httpClient = httpClient))
+                add(
+                    NetworkFetcher.Factory(
+                        networkClient = { IosParallelImageNetworkClient(httpClient, parallelPartsDir) },
+                        concurrentRequestStrategy = { DeDupeConcurrentRequestStrategy() },
+                    ),
+                )
             }
             .apply {
                 if (!imageCacheDir.isNullOrBlank()) {

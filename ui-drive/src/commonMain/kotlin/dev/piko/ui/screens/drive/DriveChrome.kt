@@ -213,6 +213,7 @@ internal fun DriveDesktopHeader(
     onPickFiles: () -> Unit,
     onPickFolder: () -> Unit,
     onPickPhotos: (() -> Unit)? = null,
+    onPasteImages: (() -> Unit)? = null,
     onSelectAll: () -> Unit,
     onFindDuplicates: () -> Unit,
     onCanonicalNaming: () -> Unit,
@@ -272,6 +273,7 @@ internal fun DriveDesktopHeader(
                 SheetAction(Icons.Outlined.CreateNewFolder, tr("新建文件夹", "New folder", "新規フォルダー", "새 폴더", "新增資料夾"), onNewFolder),
                 mountAction,
                 onPickPhotos?.let { SheetAction(Icons.Outlined.AddPhotoAlternate, tr("从相册上传", "Upload from Photos", "写真からアップロード", "사진에서 업로드", "從相簿上傳"), it) },
+                onPasteImages?.let { SheetAction(Icons.Outlined.ContentPaste, tr("粘贴图片", "Paste image", "画像を貼り付け", "이미지 붙여넣기", "貼上圖片"), it) },
                 SheetAction(Icons.Outlined.UploadFile, tr("上传文件", "Upload files", "ファイルをアップロード", "파일 업로드", "上傳檔案"), onPickFiles),
                 SheetAction(Icons.Outlined.DriveFolderUpload, tr("上传文件夹", "Upload folder", "フォルダーをアップロード", "폴더 업로드", "上傳資料夾"), onPickFolder),
             ),
@@ -700,6 +702,7 @@ internal fun DriveAddFabMenu(
     onNewFolder: () -> Unit,
     onPickFiles: () -> Unit,
     onPickPhotos: (() -> Unit)? = null,
+    onPasteImages: (() -> Unit)? = null,
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     BackHandler(enabled = acceptsNavigation && expanded) { expanded = false }
@@ -771,6 +774,16 @@ internal fun DriveAddFabMenu(
                         },
                         icon = { Icon(Icons.Outlined.AddPhotoAlternate, contentDescription = null) },
                         text = { Text(tr("从相册上传", "Upload from Photos", "写真からアップロード", "사진에서 업로드", "從相簿上傳")) },
+                    )
+                }
+                onPasteImages?.let { pasteImages ->
+                    FloatingActionButtonMenuItem(
+                        onClick = {
+                            expanded = false
+                            pasteImages()
+                        },
+                        icon = { Icon(Icons.Outlined.ContentPaste, contentDescription = null) },
+                        text = { Text(tr("粘贴图片", "Paste image", "画像を貼り付け", "이미지 붙여넣기", "貼上圖片")) },
                     )
                 }
                 FloatingActionButtonMenuItem(

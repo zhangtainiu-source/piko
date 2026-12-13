@@ -607,6 +607,7 @@ internal fun buildDriveBackgroundActions(
     onPickFiles: () -> Unit,
     onPickFolder: () -> Unit,
     onPickPhotos: (() -> Unit)? = null,
+    onPasteImages: (() -> Unit)? = null,
     onOpenAddLink: () -> Unit,
     onSelectAll: () -> Unit,
     onLibraryConfirm: (LibraryConfirm) -> Unit,
@@ -663,6 +664,7 @@ internal fun buildDriveBackgroundActions(
             add(SheetAction(Icons.Outlined.CreateNewFolder, tr("新建文件夹", "New folder", "新規フォルダー", "새 폴더", "新增資料夾"), onNewFolder, group = ActionGroup.Create))
             mountAction?.let(::add)
             onPickPhotos?.let { add(SheetAction(Icons.Outlined.AddPhotoAlternate, tr("从相册上传", "Upload from Photos", "写真からアップロード", "사진에서 업로드", "從相簿上傳"), it, group = ActionGroup.Create)) }
+            onPasteImages?.let { add(SheetAction(Icons.Outlined.ContentPaste, tr("粘贴图片", "Paste image", "画像を貼り付け", "이미지 붙여넣기", "貼上圖片"), it, group = ActionGroup.Create)) }
             add(SheetAction(Icons.Outlined.UploadFile, tr("上传文件", "Upload files", "ファイルをアップロード", "파일 업로드", "上傳檔案"), onPickFiles, group = ActionGroup.Create))
             add(SheetAction(Icons.Outlined.DriveFolderUpload, tr("上传文件夹", "Upload folder", "フォルダーをアップロード", "폴더 업로드", "上傳資料夾"), onPickFolder, group = ActionGroup.Create))
             add(SheetAction(Icons.Outlined.Bolt, tr("添加链接", "Add link", "リンクを追加", "링크 추가", "新增連結"), onOpenAddLink, group = ActionGroup.Create))

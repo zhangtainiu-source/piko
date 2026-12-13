@@ -51,6 +51,7 @@ internal class DriveRepoContext(
     val backgroundScope: CoroutineScope,
     val folderChanges: MutableSharedFlow<DriveChange>,
     val clientRevision: MutableStateFlow<Long>,
+    val accountSessionRevision: MutableStateFlow<Long>,
     val vaultAccessor: () -> VaultStore,
     val clearChangesJournal: () -> Unit,
 ) {

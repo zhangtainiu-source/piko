@@ -7,6 +7,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
 import androidx.compose.material.icons.outlined.DriveFolderUpload
@@ -258,6 +259,7 @@ internal fun DrivePaletteContribution(
     onPickFiles: () -> Unit,
     onPickFolder: () -> Unit,
     onPickPhotos: (() -> Unit)? = null,
+    onPasteImages: (() -> Unit)? = null,
     onToggleFolderMap: () -> Unit,
     onEditAddress: () -> Unit,
     onFocusSearch: () -> Unit,
@@ -283,6 +285,9 @@ internal fun DrivePaletteContribution(
                 }
                 onPickPhotos?.let { pickPhotos ->
                     add(PaletteItem(tr("从相册上传", "Upload from Photos", "写真からアップロード", "사진에서 업로드", "從相簿上傳"), Icons.Outlined.AddPhotoAlternate, tr("网盘", "Drive", "ドライブ", "드라이브", "雲端硬碟"), keywords = "upload photos image video 相册 上传", run = pickPhotos))
+                }
+                onPasteImages?.let { pasteImages ->
+                    add(PaletteItem(tr("粘贴图片", "Paste image", "画像を貼り付け", "이미지 붙여넣기", "貼上圖片"), Icons.Outlined.ContentPaste, tr("网盘", "Drive", "ドライブ", "드라이브", "雲端硬碟"), keywords = "paste image clipboard upload 粘贴 图片 剪贴板 上传", run = pasteImages))
                 }
                 add(PaletteItem(tr("上传文件", "Upload files", "ファイルをアップロード", "파일 업로드", "上傳檔案"), Icons.Outlined.UploadFile, tr("网盘", "Drive", "ドライブ", "드라이브", "雲端硬碟"), keywords = "upload", run = onPickFiles))
                 add(PaletteItem(tr("上传文件夹", "Upload folder", "フォルダーをアップロード", "폴더 업로드", "上傳資料夾"), Icons.Outlined.DriveFolderUpload, tr("网盘", "Drive", "ドライブ", "드라이브", "雲端硬碟"), keywords = "upload folder", run = onPickFolder))

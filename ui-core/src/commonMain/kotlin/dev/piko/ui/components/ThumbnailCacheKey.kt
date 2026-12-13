@@ -1,5 +1,6 @@
 package dev.piko.ui.components
 
+import coil3.Extras
 import coil3.PlatformContext
 import coil3.request.ImageRequest
 import coil3.size.Precision
@@ -170,4 +171,28 @@ fun buildThumbnailImageRequest(
             if (diskKey != null) diskCacheKey(diskKey)
         }
         .build()
+}
+
+/**
+ * 标记本次远程图片请求的并发分片线程数：
+ * - `0`（默认）：走常规单连接（列表缩略图与普通图片）；
+ * - `4`：看图器当前页原图高优并发拉取；
+ * - `2`：看图器前后页后台预热低并发拉取。
+ */
+val IMAGE_PARALLEL_FETCH_THREADS_KEY: Extras.Key<Int> = Extras.Key(0)
+
+/** 透传文件已知字节大小，帮助网络层跳过 `<= 2 MiB` 小图的 Range 探测直接单连接拉取。 */
+val IMAGE_EXPECTED_BYTES_KEY: Extras.Key<Long> = Extras.Key(0L)
+
+/**
+ * 为远程原图生成跨重启、跨签名过期的稳定磁盘缓存键（仅用于 HTTP/HTTPS 地址）：
+ * 优先按 GCID 归并，其次按网盘文件 ID，最后回退到剥离易变查询参数后的 URL 身份。
+ */
+fun originalImageDiskCacheKey(fileId: String, hash: String, url: String): String? {
+    if (!isRemoteHttpUrl(url)) return null
+    val cleanHash = hash.trim().uppercase()
+    if (cleanHash.isNotEmpty()) return "piko-orig:v1:gcid:$cleanHash"
+    val cleanId = fileId.trim()
+    if (cleanId.isNotEmpty()) return "piko-orig:v1:id:$cleanId"
+    return "piko-orig:v1:${stableThumbnailIdentity(url)}"
 }

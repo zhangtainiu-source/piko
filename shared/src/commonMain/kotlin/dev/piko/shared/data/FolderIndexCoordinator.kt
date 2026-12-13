@@ -2044,6 +2044,9 @@ internal class FolderIndexCoordinator(
             ctx.clientManager.currentClient.collect { current ->
                 val old = previous
                 previous = current
+                if (old != null && old.account != current?.account) {
+                    ctx.accountSessionRevision.update { it + 1 }
+                }
                 if (old != null && current != null && old !== current && old.account == current.account) {
                     refreshActiveListings()
                     ctx.clientRevision.update { it + 1 }
