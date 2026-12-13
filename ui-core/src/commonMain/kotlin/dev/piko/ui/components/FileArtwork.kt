@@ -191,13 +191,15 @@ fun FileListLeadingVisual(
     watchProgress: Float? = null,
 ) {
     val isEInk = LocalAppearance.current.isEInk
+    val retryEpoch = LocalThumbnailRetryEpoch.current
     val effectiveFolderStyle = resolveEffectiveFolderStyle(folderStyle, isEInk)
     val effectiveThumbnail = if (allowThumbnail) file.thumbnail else null
+    val effectiveFallback = if (allowThumbnail) file.fallbackThumbnail else null
     val iconSize = leadingIconSizeFor(size)
     val shape = RoundedCornerShape(leadingCornerRadiusFor(size))
     when {
         file.isFolder && effectiveFolderStyle == FolderStyle.SKEUOMORPHIC -> {
-            var coverFailed by remember(effectiveThumbnail) { mutableStateOf(false) }
+            var coverFailed by remember(effectiveThumbnail, effectiveFallback, retryEpoch) { mutableStateOf(false) }
             val cover = effectiveThumbnail?.takeUnless { coverFailed }
             Box(
                 modifier = modifier
@@ -217,6 +219,7 @@ fun FileListLeadingVisual(
                                 modifier = Modifier.fillMaxSize(),
                                 onError = { coverFailed = true },
                                 stableId = file.stableId,
+                                fallbackModel = effectiveFallback,
                             )
                         }
                     },
@@ -224,7 +227,7 @@ fun FileListLeadingVisual(
             }
         }
         file.isFolder && effectiveFolderStyle == FolderStyle.MINIMAL_ICON -> {
-            var coverFailed by remember(effectiveThumbnail) { mutableStateOf(false) }
+            var coverFailed by remember(effectiveThumbnail, effectiveFallback, retryEpoch) { mutableStateOf(false) }
             val cover = effectiveThumbnail?.takeUnless { coverFailed }
             Box(
                 modifier = modifier
@@ -244,6 +247,7 @@ fun FileListLeadingVisual(
                         modifier = Modifier.fillMaxSize(),
                         onError = { coverFailed = true },
                         stableId = file.stableId,
+                        fallbackModel = effectiveFallback,
                     )
                     if (showMinimalFolderBadge) {
                         MinimalFolderBadge(
@@ -268,6 +272,7 @@ fun FileListLeadingVisual(
                     .then(if (isEInk) Modifier.border(1.dp, MaterialTheme.colorScheme.outline, shape) else Modifier)
                     .testTag(FILE_LEADING_MEDIA_TAG),
                 stableId = file.stableId,
+                fallbackThumbnail = effectiveFallback,
             )
             if (watchProgress != null && watchProgress > 0f) {
                 WatchProgressStrip(
@@ -313,7 +318,8 @@ fun FileArtwork(
             folderStyle = effectiveFolderStyle,
         )
         FileArtworkFormat.Poster -> Box(modifier) {
-            var coverFailed by remember(file.thumbnail) { mutableStateOf(false) }
+            val retryEpoch = LocalThumbnailRetryEpoch.current
+            var coverFailed by remember(file.thumbnail, file.fallbackThumbnail, retryEpoch) { mutableStateOf(false) }
             val cover = file.thumbnail?.takeUnless { coverFailed }
             val handleError: () -> Unit = {
                 coverFailed = true
@@ -333,6 +339,7 @@ fun FileArtwork(
                                 onAspectRatio = onAspectRatio,
                                 onError = handleError,
                                 stableId = file.stableId,
+                                fallbackModel = file.fallbackThumbnail,
                             )
                         }
                     },
@@ -352,6 +359,7 @@ fun FileArtwork(
                         onAspectRatio = onAspectRatio,
                         onError = handleError,
                         stableId = file.stableId,
+                        fallbackModel = file.fallbackThumbnail,
                     )
                     if (file.isFolder && effectiveFolderStyle == FolderStyle.MINIMAL_ICON && showMinimalFolderBadge) {
                         MinimalFolderBadge(

@@ -531,6 +531,7 @@ fun ListLeadingMedia(
     size: Dp = ListLeadingSize,
     stableId: String? = null,
     shape: Shape = MaterialTheme.shapes.small,
+    fallbackThumbnail: Any? = null,
 ) {
     Box(
         modifier = modifier
@@ -538,7 +539,8 @@ fun ListLeadingMedia(
             .clip(shape),
         contentAlignment = Alignment.Center,
     ) {
-        var coverFailed by remember(thumbnail) { mutableStateOf(false) }
+        val retryEpoch = LocalThumbnailRetryEpoch.current
+        var coverFailed by remember(thumbnail, fallbackThumbnail, retryEpoch) { mutableStateOf(false) }
         val activeThumbnail = thumbnail?.takeUnless { coverFailed }
         if (activeThumbnail == null) {
             fallback()
@@ -550,6 +552,7 @@ fun ListLeadingMedia(
                 modifier = Modifier.fillMaxSize(),
                 onError = { coverFailed = true },
                 stableId = stableId,
+                fallbackModel = fallbackThumbnail,
             )
         }
         if (showPlayOverlay && activeThumbnail != null && !isSpoilerBlurred) {

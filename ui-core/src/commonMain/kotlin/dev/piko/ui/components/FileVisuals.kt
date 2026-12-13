@@ -27,9 +27,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -395,6 +397,9 @@ val PosterSpoilerBlur = SpoilerBlur(decodePx = 64, radius = 24.dp, preblurRadius
 val LocalPreviewArtworkRenderer =
     staticCompositionLocalOf<(@Composable (model: Any, modifier: Modifier) -> Boolean)?> { null }
 
+/** 浏览页刷新时递增的缩略图重试代际；默认 0，下拉刷新时用于重置失败占位态并重新尝试加载缺失缩略图。 */
+val LocalThumbnailRetryEpoch = compositionLocalOf { 0 }
+
 /**
  * 防窥缩略图。
  *
@@ -427,9 +432,22 @@ fun SpoilerThumbnail(
     thumbnailScale: ThumbnailScale = LocalDriveAppearancePrefs.current.thumbnailScale,
     /** 缩略图清晰度档位，默认跟随 [LocalDriveAppearancePrefs]。 */
     thumbnailClarity: ThumbnailClarity = LocalDriveAppearancePrefs.current.thumbnailClarity,
+    /** 主缩略图（如带签名直链）加载失败时自动尝试的免签名回退地址。 */
+    fallbackModel: Any? = null,
 ) {
+    val retryEpoch = LocalThumbnailRetryEpoch.current
+    var failedAtEpoch by remember(model, fallbackModel) { mutableStateOf<Int?>(null) }
+    var localRetryKey by remember(model, fallbackModel) { mutableStateOf(0) }
+    LaunchedEffect(retryEpoch, failedAtEpoch) {
+        if (failedAtEpoch != null && failedAtEpoch != retryEpoch) {
+            failedAtEpoch = null
+            localRetryKey++
+        }
+    }
+    var useFallbackModel by remember(model, fallbackModel, localRetryKey) { mutableStateOf(false) }
+    val activeModel = if (useFallbackModel && fallbackModel != null) fallbackModel else model
     val previewRenderer = LocalPreviewArtworkRenderer.current
-    if (previewRenderer != null && !isBlurred && previewRenderer(model, modifier)) {
+    if (previewRenderer != null && !isBlurred && previewRenderer(activeModel, modifier)) {
         return
     }
     val context = LocalPlatformContext.current
@@ -438,16 +456,16 @@ fun SpoilerThumbnail(
     val fitBackdrop = thumbnailScale == ThumbnailScale.FIT
 
     if (!isBlurred) {
-        val canUpgradeHighRes = remember(model, thumbnailClarity) {
-            isUpgradedThumbnailClarityUrl(model, thumbnailClarity)
+        val canUpgradeHighRes = remember(activeModel, thumbnailClarity) {
+            isUpgradedThumbnailClarityUrl(activeModel, thumbnailClarity)
         }
-        var highResFailed by remember(model, thumbnailClarity) { mutableStateOf(false) }
+        var highResFailed by remember(activeModel, thumbnailClarity, localRetryKey) { mutableStateOf(false) }
         val allowHighRes = canUpgradeHighRes && !highResFailed
-        val request = remember(context, platform, model, thumbnailClarity, allowHighRes, stableId) {
+        val request = remember(context, platform, activeModel, thumbnailClarity, allowHighRes, stableId) {
             buildThumbnailImageRequest(
                 context = context,
                 platform = platform,
-                rawModel = model,
+                rawModel = activeModel,
                 clarity = thumbnailClarity,
                 allowHighResUpgrade = allowHighRes,
                 stableId = stableId,
@@ -458,29 +476,34 @@ fun SpoilerThumbnail(
         } else {
             modifier
         }
-        AsyncImage(
-            model = request,
-            contentDescription = null,
-            contentScale = contentScale,
-            modifier = imageModifier,
-            onSuccess = { state ->
-                val image = state.result.image
-                if (image.width > 0 && image.height > 0) onAspectRatio?.invoke(image.width.toFloat() / image.height)
-            },
-            onError = { state ->
-                if (!state.isCancellation()) {
-                    if (allowHighRes) {
-                        highResFailed = true
-                    } else {
-                        onError?.invoke()
+        key(localRetryKey) {
+            AsyncImage(
+                model = request,
+                contentDescription = null,
+                contentScale = contentScale,
+                modifier = imageModifier,
+                onSuccess = { state ->
+                    val image = state.result.image
+                    if (image.width > 0 && image.height > 0) onAspectRatio?.invoke(image.width.toFloat() / image.height)
+                },
+                onError = { state ->
+                    if (!state.isCancellation()) {
+                        if (allowHighRes) {
+                            highResFailed = true
+                        } else if (!useFallbackModel && fallbackModel != null && fallbackModel != activeModel) {
+                            useFallbackModel = true
+                        } else {
+                            failedAtEpoch = retryEpoch
+                            onError?.invoke()
+                        }
                     }
-                }
-            },
-        )
+                },
+            )
+        }
         return
     }
 
-    val resolvedModel = remember(platform, model) { platform.resolveCoilModel(model) }
+    val resolvedModel = remember(platform, activeModel) { platform.resolveCoilModel(activeModel) }
     val fixedColors = LocalFixedColors.current
     Box(
         modifier = modifier
@@ -488,16 +511,25 @@ fun SpoilerThumbnail(
             .background(MaterialTheme.colorScheme.surfaceContainerHighest),
         contentAlignment = Alignment.Center,
     ) {
-        BlurredThumbnail(
-            model = resolvedModel,
-            rawModel = model,
-            stableId = stableId,
-            blur = blur,
-            contentScale = contentScale,
-            modifier = Modifier.fillMaxSize(),
-            onAspectRatio = onAspectRatio,
-            onError = onError,
-        )
+        key(localRetryKey) {
+            BlurredThumbnail(
+                model = resolvedModel,
+                rawModel = activeModel,
+                stableId = stableId,
+                blur = blur,
+                contentScale = contentScale,
+                modifier = Modifier.fillMaxSize(),
+                onAspectRatio = onAspectRatio,
+                onError = {
+                    if (!useFallbackModel && fallbackModel != null && fallbackModel != activeModel) {
+                        useFallbackModel = true
+                    } else {
+                        failedAtEpoch = retryEpoch
+                        onError?.invoke()
+                    }
+                },
+            )
+        }
         // 遮罩压低色块对比度，并给图标一个在任何底色上都成立的衬底
         Box(
             modifier = Modifier

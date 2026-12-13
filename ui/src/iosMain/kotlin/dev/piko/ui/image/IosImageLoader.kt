@@ -5,11 +5,17 @@ import coil3.SingletonImageLoader
 import coil3.annotation.ExperimentalCoilApi
 import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
+import coil3.network.CacheStrategy
 import coil3.network.DeDupeConcurrentRequestStrategy
 import coil3.network.NetworkFetcher
+import coil3.network.NetworkHeaders
+import coil3.network.NetworkRequest
+import coil3.network.NetworkResponse
+import coil3.request.Options
 import dev.piko.shared.memory.PikoMemoryGovernor
 import dev.piko.shared.memory.cacheBudget
 import dev.piko.shared.network.cleanupStaleParallelTempDir
+import dev.piko.ui.components.isCacheableHttpImageResponse
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -72,6 +78,7 @@ fun installIosImageLoader(
                 add(
                     NetworkFetcher.Factory(
                         networkClient = { IosParallelImageNetworkClient(httpClient, parallelPartsDir) },
+                        cacheStrategy = { IosSuccessOnlyCacheStrategy() },
                         concurrentRequestStrategy = { DeDupeConcurrentRequestStrategy() },
                     ),
                 )
@@ -87,5 +94,64 @@ fun installIosImageLoader(
                 }
             }
             .build()
+    }
+}
+
+/**
+ * 仅允许 HTTP 2xx 且非显式 0 字节的响应写入与复用磁盘缓存：
+ * - 写盘时过滤 404/403/5xx 等失败状态码，避免云端临时异常造成永久负缓存；
+ * - 读盘时遇到历史遗留的非 2xx 缓存条直接发起网络重拉并在 200 时覆写自愈。
+ */
+@OptIn(ExperimentalCoilApi::class)
+private class IosSuccessOnlyCacheStrategy : CacheStrategy {
+    override suspend fun read(
+        cacheResponse: NetworkResponse,
+        networkRequest: NetworkRequest,
+        options: Options,
+    ): CacheStrategy.ReadResult {
+        val contentLength = cacheResponse.headers["Content-Length"]
+        return if (isCacheableHttpImageResponse(cacheResponse.code, contentLength)) {
+            CacheStrategy.ReadResult(cacheResponse)
+        } else {
+            CacheStrategy.ReadResult(networkRequest)
+        }
+    }
+
+    override suspend fun write(
+        cacheResponse: NetworkResponse?,
+        networkRequest: NetworkRequest,
+        networkResponse: NetworkResponse,
+        options: Options,
+    ): CacheStrategy.WriteResult {
+        val cachedUsable = cacheResponse != null &&
+            isCacheableHttpImageResponse(cacheResponse.code, cacheResponse.headers["Content-Length"])
+        if (networkResponse.code == HTTP_NOT_MODIFIED && cachedUsable) {
+            val combinedHeaders = mergeHeaders(cacheResponse.headers, networkResponse.headers)
+            return CacheStrategy.WriteResult(
+                cacheResponse.copy(
+                    requestMillis = networkResponse.requestMillis,
+                    responseMillis = networkResponse.responseMillis,
+                    headers = combinedHeaders,
+                    body = null,
+                ),
+            )
+        }
+        val contentLength = networkResponse.headers["Content-Length"]
+        return if (isCacheableHttpImageResponse(networkResponse.code, contentLength)) {
+            CacheStrategy.WriteResult(networkResponse)
+        } else {
+            CacheStrategy.WriteResult.DISABLED
+        }
+    }
+
+    private fun mergeHeaders(base: NetworkHeaders, override: NetworkHeaders): NetworkHeaders =
+        base.newBuilder().apply {
+            for ((key, values) in override.asMap()) {
+                set(key, values)
+            }
+        }.build()
+
+    private companion object {
+        const val HTTP_NOT_MODIFIED = 304
     }
 }

@@ -372,7 +372,8 @@ private fun DownloadCarouselTile(
     modifier: Modifier = Modifier,
 ) {
     val isEInk = LocalAppearance.current.isEInk
-    var coverFailed by remember(item.visual.thumbnail) { mutableStateOf(false) }
+    val retryEpoch = LocalThumbnailRetryEpoch.current
+    var coverFailed by remember(item.visual.thumbnail, item.visual.fallbackThumbnail, retryEpoch) { mutableStateOf(false) }
     val activeCover = if (!isEInk && !coverFailed) item.visual.thumbnail else null
     val (placeholderBg, placeholderFg) = item.visual.placeholderColors()
 
@@ -390,6 +391,7 @@ private fun DownloadCarouselTile(
                 stableId = item.visual.stableId,
                 onError = { coverFailed = true },
                 modifier = Modifier.fillMaxSize(),
+                fallbackModel = item.visual.fallbackThumbnail,
             )
             Box(
                 modifier = Modifier

@@ -159,7 +159,8 @@ fun MediaCardScaffold(
     val colors = MaterialTheme.colorScheme
     val coverShape = MaterialTheme.shapes.medium
 
-    var coverFailed by remember(item.visual.thumbnail) { mutableStateOf(false) }
+    val retryEpoch = LocalThumbnailRetryEpoch.current
+    var coverFailed by remember(item.visual.thumbnail, item.visual.fallbackThumbnail, retryEpoch) { mutableStateOf(false) }
     val effectiveFolderStyle = resolveEffectiveFolderStyle(folderStyle, isEInk)
     val showSelectionOverlay = isSelectionMode || (hover.mouseHovered && onStartSelection != null)
     val showsMediaCover = item.visual.thumbnail != null && !coverFailed &&

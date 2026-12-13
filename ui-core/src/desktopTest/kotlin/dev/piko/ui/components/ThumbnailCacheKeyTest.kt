@@ -3,6 +3,8 @@ package dev.piko.ui.components
 import dev.piko.shared.data.ThumbnailClarity
 import io.github.nihildigit.pikpak.FileKind
 import io.github.nihildigit.pikpak.FileStat
+import io.github.nihildigit.pikpak.imageThumbnailUrlOf
+import io.github.nihildigit.pikpak.videoThumbnailUrlOf
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -126,5 +128,72 @@ class ThumbnailCacheKeyTest {
     fun localPathsSkipRemoteDiskCacheKey() {
         assertNull(thumbnailDiskCacheKey("C:\\Users\\demo\\video.jpg", ThumbnailClarity.STANDARD))
         assertNull(thumbnailDiskCacheKey("content://media/external/images/1", ThumbnailClarity.HIGH))
+    }
+
+    @Test
+    fun httpImageCachePolicyOnlyAcceptsNonEmpty2xxResponses() {
+        assertTrue(isCacheableHttpImageResponse(200))
+        assertTrue(isCacheableHttpImageResponse(200, "1024"))
+        assertTrue(isCacheableHttpImageResponse(206, "2048"))
+        assertTrue(isCacheableHttpImageResponse(200, null))
+
+        assertFalse(isCacheableHttpImageResponse(200, "0"))
+        assertFalse(isCacheableHttpImageResponse(200, " 0 "))
+        for (code in listOf(301, 304, 403, 404, 410, 500, 503)) {
+            assertFalse(isCacheableHttpImageResponse(code, "1024"), "HTTP $code 不应写入或复用磁盘缓存")
+        }
+    }
+
+    @Test
+    fun fileVisualProvidesUnsignedFallbackOnlyWhenDistinctFromPrimaryCover() {
+        val gcid = "ABCDEF1234567890"
+        val signedImage = FileStat(
+            id = "img-1",
+            name = "photo.png",
+            kind = FileKind.FILE,
+            hash = gcid,
+            thumbnailLink = "https://cdn.example.com/signed/photo.png?Expires=1700000100&Signature=sig",
+        ).fileVisual()
+        assertEquals(
+            "https://cdn.example.com/signed/photo.png?Expires=1700000100&Signature=sig",
+            signedImage.thumbnail,
+        )
+        assertEquals(imageThumbnailUrlOf(gcid), signedImage.fallbackThumbnail)
+
+        val signedVideo = FileStat(
+            id = "vid-1",
+            name = "movie.mp4",
+            kind = FileKind.FILE,
+            hash = gcid,
+            thumbnailLink = "https://cdn.example.com/signed/movie.jpg?Expires=1700000100&Signature=sig",
+        ).fileVisual()
+        assertEquals(videoThumbnailUrlOf(gcid), signedVideo.fallbackThumbnail)
+
+        val unsignedOnlyImage = FileStat(
+            id = "img-2",
+            name = "photo2.png",
+            kind = FileKind.FILE,
+            hash = gcid,
+        ).fileVisual()
+        assertEquals(imageThumbnailUrlOf(gcid), unsignedOnlyImage.thumbnail)
+        assertNull(unsignedOnlyImage.fallbackThumbnail)
+
+        val alreadyUnsignedImage = FileStat(
+            id = "img-3",
+            name = "photo3.png",
+            kind = FileKind.FILE,
+            hash = gcid,
+            thumbnailLink = imageThumbnailUrlOf(gcid),
+        ).fileVisual()
+        assertNull(alreadyUnsignedImage.fallbackThumbnail)
+
+        val folder = FileStat(
+            id = "dir-1",
+            name = "Album",
+            kind = FileKind.FOLDER,
+            hash = gcid,
+            thumbnailLink = "https://cdn.example.com/signed/cover.jpg",
+        ).fileVisual()
+        assertNull(folder.fallbackThumbnail)
     }
 }

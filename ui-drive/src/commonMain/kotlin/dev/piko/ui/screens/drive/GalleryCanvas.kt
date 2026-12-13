@@ -118,6 +118,7 @@ import dev.piko.ui.components.fileVisual
 import dev.piko.ui.components.focusIndication
 import dev.piko.ui.components.locateHighlight
 import dev.piko.ui.components.LocalOwnClicks
+import dev.piko.ui.components.LocalThumbnailRetryEpoch
 import dev.piko.ui.components.OwnClicks
 import dev.piko.ui.components.onSecondaryPress
 import dev.piko.ui.components.ownsClicks
@@ -346,8 +347,10 @@ internal fun GalleryCanvas(
     // 封面预取：使用单一持久协程 + snapshotFlow 防抖，仅取消离开预取窗口的任务，
     // 避免匀速滚动时把即将完成的磁盘预热请求反复打断重来；O(1) 反查锚点索引。
     val thumbnailClarity = LocalDriveAppearancePrefs.current.thumbnailClarity
+    val retryEpoch = LocalThumbnailRetryEpoch.current
     val prefetchConcurrency = workBudget.coverPrefetchConcurrency.coerceAtMost(COVER_PREFETCH_CONCURRENCY)
-    LaunchedEffect(coverFiles, memoryPolicy, prefetchConcurrency, thumbnailClarity) {
+    LaunchedEffect(coverFiles, memoryPolicy, prefetchConcurrency, thumbnailClarity, retryEpoch) {
+        if (retryEpoch > 0) failedCovers.clear()
         if (memoryPolicy != MemoryPolicy.Normal || prefetchConcurrency <= 0) return@LaunchedEffect
         val prefetchScope = this
         val prefetchLimit = Semaphore(prefetchConcurrency)

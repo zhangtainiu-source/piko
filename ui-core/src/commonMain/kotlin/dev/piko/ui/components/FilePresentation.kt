@@ -79,6 +79,7 @@ data class FileVisual(
     val isLocalMount: Boolean = false,
     val category: FileCategory = name.fileCategory(),
     val stableId: String? = null,
+    val fallbackThumbnail: Any? = null,
 )
 
 enum class FileItemMark { Starred, Vaulted, ContainsVault, ImportPreview, LocalMount }
@@ -104,14 +105,14 @@ data class FilePresentation(
 
 fun FileStat.fileVisual(emptyFolder: Boolean = false): FileVisual {
     val isVideo = !isFolder && isPlayableVideo()
-    val cover = thumbnailLink.ifBlank {
-        when {
-            hash.isBlank() || isFolder -> ""
-            isVideo -> videoThumbnailUrlOf(hash)
-            fileCategory() == FileCategory.IMAGE -> imageThumbnailUrlOf(hash)
-            else -> ""
-        }
+    val unsignedFallback = when {
+        hash.isBlank() || isFolder -> ""
+        isVideo -> videoThumbnailUrlOf(hash)
+        fileCategory() == FileCategory.IMAGE -> imageThumbnailUrlOf(hash)
+        else -> ""
     }
+    val cover = thumbnailLink.ifBlank { unsignedFallback }
+    val fallbackCover = unsignedFallback.takeIf { it.isNotEmpty() && it != cover }
     return FileVisual(
         name = name,
         isFolder = isFolder,
@@ -122,6 +123,7 @@ fun FileStat.fileVisual(emptyFolder: Boolean = false): FileVisual {
         category = fileCategory(),
         // 文件夹没有内容 GCID，封面可能随子项变更；严禁把文件夹容器 ID 当作内容 stableId，否则换封面后会命中旧缓存
         stableId = hash.takeIf { it.isNotBlank() } ?: id.takeUnless { isFolder }?.takeIf { it.isNotBlank() },
+        fallbackThumbnail = fallbackCover,
     )
 }
 

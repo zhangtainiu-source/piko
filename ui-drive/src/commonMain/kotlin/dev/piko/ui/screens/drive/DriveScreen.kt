@@ -8,6 +8,7 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -63,6 +64,7 @@ import dev.piko.ui.LocalPikoServices
 import dev.piko.ui.LocalRootSnackbar
 import dev.piko.ui.ObserveMessages
 import dev.piko.ui.components.ActionGroup
+import dev.piko.ui.components.LocalThumbnailRetryEpoch
 import dev.piko.ui.components.PaletteItem
 import dev.piko.ui.components.SheetAction
 import dev.piko.ui.components.previewImageCoverUrl
@@ -250,6 +252,7 @@ fun DriveScreen(
     val snackbarHostState = LocalRootSnackbar.current
     val scope = rememberCoroutineScope()
     val downloads = rememberDownloadLauncher()
+    var thumbnailRetryEpoch by remember { mutableStateOf(0) }
 
     val navigation = browserSession?.navigation ?: workspace
     val isWorkspaceBrowser = navigation is TabNavigation || navigation === workspace
@@ -606,7 +609,10 @@ fun DriveScreen(
         onSetGalleryShowImages = viewModel::setGalleryShowImages,
         onSetShowExtensions = viewModel::setShowExtensions,
         onOpenSelectedGallery = { files -> viewModel.openSelectedGallery(files, folderStack, galleryShowImages) },
-        onRefresh = { viewModel.refresh(galleryActive) },
+        onRefresh = {
+            thumbnailRetryEpoch++
+            viewModel.refresh(galleryActive)
+        },
         onRequestNewFolder = viewModel::requestNewFolder,
         onRequestRename = viewModel::requestRename,
         onRequestBatchRename = viewModel::requestBatchRename,
@@ -676,13 +682,15 @@ fun DriveScreen(
         onRequestFolderStructure = { folders, mode -> viewModel.requestFolderStructure(activeFolderId, folders, mode) },
     )
 
-    DriveScreenContent(
-        runtime = runtime,
-        snapshot = snapshot,
-        events = events,
-        contentFrame = contentFrame,
-        modifier = modifier,
-    )
+    CompositionLocalProvider(LocalThumbnailRetryEpoch provides thumbnailRetryEpoch) {
+        DriveScreenContent(
+            runtime = runtime,
+            snapshot = snapshot,
+            events = events,
+            contentFrame = contentFrame,
+            modifier = modifier,
+        )
+    }
 
     DriveDialogHost(
         dialog = viewModel.activeDialog,

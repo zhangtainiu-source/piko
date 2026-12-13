@@ -173,6 +173,13 @@ fun buildThumbnailImageRequest(
         .build()
 }
 
+/** 仅允许 HTTP 2xx 且非显式 0 字节响应写入与复用图片磁盘缓存，避免 404/403/5xx 负缓存毒化并触发历史坏缓存自愈。 */
+fun isCacheableHttpImageResponse(statusCode: Int, contentLengthHeader: String? = null): Boolean {
+    if (statusCode !in 200 until 300) return false
+    val declaredLength = contentLengthHeader?.trim()?.toLongOrNull()
+    return declaredLength == null || declaredLength > 0L
+}
+
 /**
  * 标记本次远程图片请求的并发分片线程数：
  * - `0`（默认）：走常规单连接（列表缩略图与普通图片）；
