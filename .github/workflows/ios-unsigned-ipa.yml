@@ -37,6 +37,7 @@ concurrency:
 
 jobs:
   verify-android-and-tests:
+    if: github.event_name != 'workflow_dispatch' || github.ref_name != 'build/ios-fast'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -103,12 +104,48 @@ jobs:
           echo "build=$(xcodebuild -version | awk '/Build version/ {print $3}')" >> "$GITHUB_OUTPUT"
           echo "kotlin=$(sed -n 's/^kotlin *= *"\([^"]*\)".*/\1/p' gradle/libs.versions.toml)" >> "$GITHUB_OUTPUT"
 
+      - name: Fingerprint native build inputs
+        id: native
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Hash tracked blobs, paths and modes before local Gradle overrides.
+          digest="$(git ls-files --stage -z -- . ':(exclude)iosApp' ':(exclude)docs' ':(exclude).github' ':(exclude)scripts/browser' | shasum -a 256 | cut -d' ' -f1)"
+          test "${#digest}" = 64
+          echo "key=pikokit-v1-${RUNNER_ARCH}-${CONFIGURATION_NAME}-${{ steps.xcode-ver.outputs.build }}-$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Restore exact PikoKit bundle
+        id: bundle
+        uses: actions/cache/restore@v5
+        continue-on-error: true
+        with:
+          path: .piko-prelinked
+          key: ${{ steps.native.outputs.key }}
+
+      - name: Verify cached framework and resources
+        id: verify
+        env:
+          RESTORED: ${{ steps.bundle.outputs.cache-hit }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          hit=false
+          if [[ "$RESTORED" == true ]] && test -s .piko-prelinked/PikoKit.framework/PikoKit &&
+             test -d .piko-prelinked/compose-resources &&
+             (cd .piko-prelinked && shasum -a 256 -c manifest.sha256 >/dev/null); then
+            hit=true
+          fi
+          echo "hit=$hit" >> "$GITHUB_OUTPUT"
+          echo "PikoKit ($CONFIGURATION_NAME) cache valid: $hit" >> "$GITHUB_STEP_SUMMARY"
+
       - uses: actions/setup-java@v5
+        if: steps.verify.outputs.hit != 'true'
         with:
           distribution: temurin
           java-version: '21'
 
       - name: Locate Android SDK
+        if: steps.verify.outputs.hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -124,6 +161,7 @@ jobs:
           fi
 
       - name: Cache Kotlin/Native
+        if: steps.verify.outputs.hit != 'true'
         uses: actions/cache@v5
         with:
           path: ~/.konan
@@ -132,6 +170,7 @@ jobs:
             konan-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode-ver.outputs.kotlin }}-${{ steps.xcode-ver.outputs.build }}-
 
       - name: Configure native linker memory
+        if: steps.verify.outputs.hit != 'true'
         shell: bash
         run: |
           python3 - <<'PYCODE'
@@ -159,8 +198,10 @@ jobs:
           PYCODE
 
       - uses: gradle/actions/setup-gradle@v5
+        if: steps.verify.outputs.hit != 'true'
 
       - name: Link PikoKit framework and sync Compose resources
+        if: steps.verify.outputs.hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -189,6 +230,25 @@ jobs:
           test -f "$FRAMEWORK_DIR/PikoKit"
           test -d "$STAGE_DIR/app/compose-resources"
 
+          rm -rf .piko-prelinked
+          mkdir .piko-prelinked
+          mv "$FRAMEWORK_DIR" .piko-prelinked/PikoKit.framework
+          mv "$STAGE_DIR/app/compose-resources" .piko-prelinked/compose-resources
+          (cd .piko-prelinked && find PikoKit.framework compose-resources -type f -print0 | xargs -0 shasum -a 256 > manifest.sha256)
+
+      - name: Save linked bundle before Swift compilation
+        if: steps.verify.outputs.hit != 'true' && steps.bundle.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v5
+        with:
+          key: ${{ steps.native.outputs.key }}
+          path: .piko-prelinked
+
+      - name: Prepare Xcode project for current Swift sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          FRAMEWORK_DIR=".piko-prelinked/PikoKit.framework"
           cd iosApp
           command -v xcodegen >/dev/null || brew install xcodegen
           xcodegen generate
@@ -202,7 +262,7 @@ jobs:
           rm -rf "$XCODE_FW_DIR" ui/build/prelinked-compose-resources
           mkdir -p "$XCODE_FW_DIR" ui/build/prelinked-compose-resources
           cp -R "$FRAMEWORK_DIR" "$XCODE_FW_DIR/PikoKit.framework"
-          cp -R "$STAGE_DIR/app/compose-resources" "ui/build/prelinked-compose-resources/compose-resources"
+          cp -R ".piko-prelinked/compose-resources" "ui/build/prelinked-compose-resources/compose-resources"
           test -f "$XCODE_FW_DIR/PikoKit.framework/PikoKit"
           test -d "ui/build/prelinked-compose-resources/compose-resources"
 
@@ -233,6 +293,7 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           OUT="dist/piko-ios-arm64-${VERSION}-unsigned.ipa"
+          if [[ "$CONFIGURATION_NAME" == Debug ]]; then OUT="dist/piko-ios-arm64-${VERSION}-debug-unsigned.ipa"; fi
           APP="$RUNNER_TEMP/Piko-unsigned.xcarchive/Products/Applications/Piko.app"
           test -f "$APP/Piko"
           rm -rf "$RUNNER_TEMP/unsigned"
