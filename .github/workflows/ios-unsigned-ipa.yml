@@ -3,7 +3,7 @@ name: Build Unsigned iOS IPA
 # Fork 友好的自动化构建工作流：
 # - 每次 push（或手动 workflow_dispatch）自动在标准 GitHub Hosted Runner 上运行，不依赖上游私有 runner，也无需配置 Apple 签名密钥；
 # - verify-android-and-tests 在 ubuntu-latest 验证解压相关单元测试与 Android Debug 编译不受影响；
-# - build-unsigned-ipa 在 14 GiB 物理内存的 macos-15-intel 上使用 G1GC 大堆完成 PikoKit 静态框架链接、Compose 资源聚合与无签名 Xcode archive，
+# - build-unsigned-ipa 在 Apple Silicon macos-26 上使用 G1GC 单进程完成 PikoKit 静态框架链接、Compose 资源聚合与无签名 Xcode archive，
 #   产出可直接用于 AltStore / SideStore / Sideloadly / TrollStore 等自签侧载的未签名 .ipa。
 
 on:
@@ -72,7 +72,7 @@ jobs:
           retention-days: 7
 
   build-unsigned-ipa:
-    runs-on: macos-15-intel
+    runs-on: macos-26
     timeout-minutes: 150
     env:
       VERSION: ${{ inputs.version || '1.7.6' }}
@@ -178,14 +178,16 @@ jobs:
           from pathlib import Path
 
           mem_mb = int(subprocess.check_output(["sysctl", "-n", "hw.memsize"]).strip()) // (1024 * 1024)
-          gradle_heap_mb = max(8192, min(11264, mem_mb - 3072))
+          gradle_heap_mb = max(3072, min(5120, mem_mb - 2560))
           print(f"Detected {mem_mb} MiB RAM -> assigning -Xmx{gradle_heap_mb}m (G1GC) to in-process Gradle/K2Native JVM")
 
           path = Path("gradle.properties")
           text = path.read_text()
           overrides = {
               "org.gradle.jvmargs": f"-Xmx{gradle_heap_mb}m -XX:MaxMetaspaceSize=1024m -XX:+UseG1GC -Dfile.encoding=UTF-8",
-              "kotlin.daemon.jvmargs": "-Xmx1536m -XX:MaxMetaspaceSize=512m -XX:+UseG1GC",
+              "kotlin.compiler.execution.strategy": "in-process",
+              "org.gradle.parallel": "false",
+              "kotlin.native.disableCompilerDaemon": "false",
               "piko.enableAndroid": "false",
               "piko.enableIos": "true",
               "org.gradle.workers.max": "1",
