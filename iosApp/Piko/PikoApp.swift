@@ -22,6 +22,7 @@ final class PikoAppDelegate: NSObject, UIApplicationDelegate {
 struct PikoApp: App {
     @UIApplicationDelegateAdaptor(PikoAppDelegate.self) private var appDelegate
     @StateObject private var hostState = PikoHostUiState()
+    @State private var showMedia = false
 
     init() {
         IosAiSubtitleBridge.shared.registerDecoder(decoder: IosNativeAiSubtitleDecoder())
@@ -34,6 +35,10 @@ struct PikoApp: App {
                 // Compose 自己处理安全区与键盘避让，SwiftUI 再加一层会重复留白
                 .ignoresSafeArea()
                 .statusBar(hidden: hostState.statusBarHidden)
+                .onOpenURL { url in
+                    if url.absoluteString.lowercased() == "piko://import" { showMedia = true }
+                }
+                .sheet(isPresented: $showMedia) { PikoMediaImport() }
         }
     }
 }

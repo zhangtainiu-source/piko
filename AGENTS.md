@@ -207,3 +207,7 @@ Piko 源码以 `AGPL-3.0-or-later` 许可证发布（1.1.0 及更早版本为 MI
   1. ICU 不支持 `\p{IsHan}` 等 Java 专有字符类写法，在 Android 8 上编译正则即直接崩溃（1.0.0 曾发生），汉字脚本类必须统一写为 `\p{script=Han}`。
   2. ICU 的 `\d` 会匹配全部 Unicode 十进制数字字符（如数学粗体数字 `𝟐`、全角数字），提取后直接调用 `toInt()` 会抛出 `NumberFormatException`（1.1.0 信息流曾因此闪退），匹配 ASCII 数字必须统一写为 `[0-9]`。
   `AndroidRegexGuardTest` 在静态源码扫描层拦截上述两类写法；模拟器冒烟测试 `NamingUnicodeDigitsSmokeTest` 将文件名解析的所有入口（网盘列表、信息流、查重、播放列表）替换为数学粗体与全角数字在真实 ICU 引擎上逐一验证，新增文件名解析入口时必须同步补入该测试。老格式媒体测试样片提交于 `testdata/media/`（生成脚本见 `generate.sh`；因 FFmpeg 无对应编码器，不含 WMV3/VC-1 样片）。
+
+## iOS 网页媒体导入
+
+仅用 piko://import 打开确认页，用户点按后读取剪贴板。脚本与 iOS 共用 piko.media.v1，链接只进入已有添加链接流程，手机中转复用文件夹上传确认。新增导入字段时同步维护 scripts/MediaImportTests.swift 和 scripts/browser 下的用户脚本。禁止把完整清单和带参数的媒体地址写进日志。

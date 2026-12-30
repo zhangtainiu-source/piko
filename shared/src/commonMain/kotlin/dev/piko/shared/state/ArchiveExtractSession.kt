@@ -140,6 +140,13 @@ class ArchiveExtractSession(
     private var worker: Job? = null
 
     init {
+        scope.launch {
+            driveRepository.accountChanges.collect { account ->
+                if (account != null && jobs.any { it.account == account && it.status == ArchiveJobStatus.Waiting }) {
+                    ensureWorker()
+                }
+            }
+        }
         val readyState = driveRepository.durableStore?.readyState
         if (driveRepository.workJournal != null && readyState != null) {
             scope.launch {
@@ -257,7 +264,10 @@ class ArchiveExtractSession(
         if (worker?.isActive == true) return
         worker = scope.launch {
             while (true) {
-                val next = jobs.firstOrNull { it.status == ArchiveJobStatus.Waiting } ?: break
+                val active = driveRepository.currentAccount
+                val next = jobs.firstOrNull {
+                    it.status == ArchiveJobStatus.Waiting && (it.account.isEmpty() || it.account == active)
+                } ?: break
                 process(next)
             }
             worker = null
@@ -319,7 +329,7 @@ class ArchiveExtractSession(
                     "Archive extraction requires password for ${logFile(job.file.id, job.file.name)} (job=${job.id}, ${if (job.password.isEmpty()) "empty probe" else "password rejected"})",
                 )
                 // 没带密码时服务端报的是「缺少」；带了还被拒才算输错
-                update(job.id) { it.copy(status = ArchiveJobStatus.NeedsPassword(incorrect = job.password.isNotEmpty())) }
+                update(job.id) { it.copy(password = "", status = ArchiveJobStatus.NeedsPassword(incorrect = job.password.isNotEmpty())) }
                 jobs.firstOrNull { it.id == job.id }?.let { persistExtractJob(it, WorkJobStatus.IN_PROGRESS) }
             } else {
                 finish(
@@ -337,10 +347,9 @@ class ArchiveExtractSession(
             "Submitted archive extraction for ${logFile(job.file.id, job.file.name)} (job=${job.id}, task=${task.taskId}, bytes=${job.file.sizeBytes}, " +
                 "scope=${if (job.paths.isEmpty()) "full" else "paths:${job.paths.size}"}, hasPassword=${job.password.isNotEmpty()}, waitingInQueue=$waitingOthers)",
         )
-        // 先立即持久化远端 taskId，再异步记忆密码，防止进程在密码存储期间被杀后丢失 taskId 而重复提交解压请求
+        // 先持久化远端 taskId。服务端受理后仍可能拒绝密码。
         update(job.id) { it.copy(status = ArchiveJobStatus.Extracting(0), remoteTaskId = task.taskId) }
         jobs.firstOrNull { it.id == job.id }?.let { persistExtractJob(it, WorkJobStatus.IN_PROGRESS) }
-        if (job.password.isNotEmpty()) vault.remember(job.password)
         follow(job, task.taskId)
     }
 
@@ -384,6 +393,9 @@ class ArchiveExtractSession(
                         logMessage = "Archive extraction completed for ${logFile(job.file.id, job.file.name)} (job=${job.id}, task=$taskId, outputId=${progress.fileId.ifBlank { "none" }})",
                         succeeded = true,
                     )
+                    if (job.password.isNotEmpty() && job.account == driveRepository.currentAccount) {
+                        vault.remember(job.password)
+                    }
                     // 从压缩包内部发起解压时占位 FileStat 的 parentId 可能为空；优先用本地已知父级，缺口再查产出根或原压缩包详情
                     val actualParentId = job.file.parentId.takeIf { it.isNotEmpty() }
                         ?: progress.fileId.takeIf { it.isNotBlank() }?.let { id ->
@@ -412,7 +424,7 @@ class ArchiveExtractSession(
                             TAG,
                             "Archive extraction task $taskId failed due to password for ${logFile(job.file.id, job.file.name)} (job=${job.id}); awaiting user input",
                         )
-                        update(job.id) { it.copy(status = ArchiveJobStatus.NeedsPassword(incorrect = job.password.isNotEmpty()), remoteTaskId = null) }
+                        update(job.id) { it.copy(password = "", status = ArchiveJobStatus.NeedsPassword(incorrect = job.password.isNotEmpty()), remoteTaskId = null) }
                         jobs.firstOrNull { it.id == job.id }?.let { persistExtractJob(it, WorkJobStatus.IN_PROGRESS) }
                     } else {
                         val reason = dev.piko.shared.notice.PikoErrorMapper.archiveReason(cause, progress.errorDescription)

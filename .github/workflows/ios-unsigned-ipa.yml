@@ -8,16 +8,16 @@ name: Build Unsigned iOS IPA
 
 on:
   push:
-    branches: ['main', 'master']
+    branches: ['main', 'master', 'build/piko-ios-1.7.6']
     paths-ignore:
       - '**.md'
       - 'docs/**'
   workflow_dispatch:
     inputs:
       version:
-        description: 版本号（CFBundleShortVersionString，留空默认 1.7.5）
+        description: 版本号（CFBundleShortVersionString，留空默认 1.7.6）
         type: string
-        default: '1.7.5'
+        default: '1.7.6'
       version-code:
         description: 构建号（CFBundleVersion，留空使用 github.run_number）
         type: string
@@ -51,6 +51,8 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v5
 
+      - run: chmod +x gradlew
+
       - name: Run archive tests and verify Android debug compilation
         run: >-
           ./gradlew :shared:desktopTest :ui-drive:desktopTest :app:compileDebugKotlin
@@ -72,7 +74,7 @@ jobs:
     runs-on: macos-15-intel
     timeout-minutes: 150
     env:
-      VERSION: ${{ inputs.version || '1.7.5' }}
+      VERSION: ${{ inputs.version || '1.7.6' }}
       VERSION_CODE: ${{ inputs.version-code || github.run_number }}
       CONFIGURATION_NAME: ${{ inputs.configuration || 'Release' }}
       GRADLE_OPTS: '-Dorg.gradle.daemon=false'
@@ -82,6 +84,14 @@ jobs:
       - uses: maxim-lobanov/setup-xcode@v1
         with:
           xcode-version: latest-stable
+
+      - name: Check build inputs and media parser
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
+          [[ "$VERSION_CODE" =~ ^[0-9]+$ ]]
+          swiftc iosApp/Piko/PikoMediaList.swift scripts/MediaImportTests.swift -o "$RUNNER_TEMP/media-tests"
+          "$RUNNER_TEMP/media-tests"
 
       - name: Host memory, Xcode and Kotlin version
         id: xcode-ver
@@ -183,7 +193,7 @@ jobs:
           command -v xcodegen >/dev/null || brew install xcodegen
           xcodegen generate
           ls -d Piko.xcodeproj
-          SDK_NAME="$(xcodebuild -project Piko.xcodeproj -scheme Piko -configuration "$CONFIGURATION_NAME" -destination "generic/platform=iOS" -showBuildSettings | awk -F ' = ' '$1 ~ /^[[:space:]]*SDK_NAME$/ {print $2; exit}')"
+          SDK_NAME="$(xcodebuild -project Piko.xcodeproj -scheme Piko -configuration "$CONFIGURATION_NAME" -destination "generic/platform=iOS" -showBuildSettings | awk -F ' = ' '$1 ~ /^[[:space:]]*SDK_NAME$/ {if (!seen++) print $2}')"
           test -n "$SDK_NAME"
           echo "Resolved Xcode SDK_NAME=$SDK_NAME"
           cd "$GITHUB_WORKSPACE"
@@ -237,9 +247,10 @@ jobs:
           echo "DTSDKName=$(plutil -extract DTSDKName raw "$RUNNER_TEMP/ipa-Info.plist")"
           test "$(plutil -extract MinimumOSVersion raw "$RUNNER_TEMP/ipa-Info.plist")" = "15.0"
           test "$(plutil -extract CFBundleShortVersionString raw "$RUNNER_TEMP/ipa-Info.plist")" = "$VERSION"
+          test "$(plutil -extract CFBundleURLTypes.0.CFBundleURLSchemes.0 raw "$RUNNER_TEMP/ipa-Info.plist")" = "piko"
+          test "$(plutil -extract CFBundleVersion raw "$RUNNER_TEMP/ipa-Info.plist")" = "$VERSION_CODE"
           ls -lh dist
           echo "ipa_path=$OUT" >> "$GITHUB_OUTPUT"
-          echo "ipa_name=piko-ios-arm64-${VERSION}-unsigned.ipa" >> "$GITHUB_OUTPUT"
 
       - name: Upload logs on failure
         if: failure()
@@ -256,9 +267,8 @@ jobs:
           retention-days: 7
 
       - name: Upload unsigned IPA
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
-          name: ${{ steps.package.outputs.ipa_name }}
           path: ${{ steps.package.outputs.ipa_path }}
           archive: false
           if-no-files-found: error

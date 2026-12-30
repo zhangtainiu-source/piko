@@ -169,3 +169,48 @@ private fun IosRoot(
 }
 
 private const val DEFAULT_KEYCHAIN_SERVICE = "dev.piko.pikpak.ios"
+
+// SwiftUI validates the manifest and asks for confirmation before crossing this boundary.
+fun mediaOwner(): String = IosProcess.services.driveRepository.currentAccount.orEmpty()
+
+fun acceptMediaLinks(text: String): String {
+    val repo = IosProcess.services.instantMagnetRepository
+    if (mediaOwner().isEmpty()) return "请先登录 Piko"
+    if (repo.pendingMagnetFlow.value != null) return "请先处理已有链接"
+    val lines = text.lines()
+    if (text.length > 524288 || lines.size !in 1..100 ||
+        lines.any { !it.startsWith("https://", ignoreCase = true) } ||
+        dev.piko.shared.state.extractLinks(text).map { it.uri } != lines
+    ) return "链接无法完整识别，请分批导入或使用手机中转"
+    repo.onIncomingMagnet(text)
+    return ""
+}
+
+@Throws(kotlinx.coroutines.CancellationException::class)
+suspend fun stageMediaFolder(path: String, owner: String): String {
+    val manager = IosProcess.services.uploadManager
+    fun available() = owner.isNotBlank() && owner == mediaOwner() && manager.pendingRequest.value == null
+    if (!available()) return "账号已变更或存在待确认上传"
+    return try {
+        val uri = dev.piko.shared.upload.importIosUploadFolder(
+            IosProcess.directories, platform.Foundation.NSURL.fileURLWithPath(path),
+            536870912L, 536870912L,
+        )
+        kotlinx.coroutines.withContext(Dispatchers.Main) {
+            if (available()) {
+                manager.request(dev.piko.shared.upload.UploadSelection(folders = listOf(uri)))
+                ""
+            } else {
+                kotlinx.coroutines.withContext(Dispatchers.Default) {
+                    val sources = dev.piko.shared.upload.createIosManagedUploadSources(IosProcess.directories)
+                    sources.listFolder(uri)?.files?.forEach { sources.release(it.uri) }
+                }
+                "账号已变更或存在待确认上传"
+            }
+        }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        "暂存失败，请检查手机可用空间"
+    }
+}

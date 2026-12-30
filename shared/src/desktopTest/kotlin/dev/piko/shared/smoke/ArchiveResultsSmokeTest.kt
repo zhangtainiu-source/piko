@@ -55,6 +55,7 @@ class ArchiveResultsSmokeTest {
         val file = drive.listAllFiles("").getOrThrow().single { it.id == archive.node.id }
         session.extractEntries(file, listOf("a.txt"), "secret")
         awaitUntil("无页面订阅仍保留解压结局") { session.completedJobs.size == 1 }
+        awaitUntil("成功后保存已验证的解压密码") { "secret" in session.savedPasswords.value }
         val first = session.completedJobs.single()
         assertEquals(ArchiveCompletion.SUCCEEDED, assertIs<ArchiveJobStatus.Finished>(first.status).outcome)
         assertEquals("", first.password, "完成记录不保留明文密码")
@@ -70,6 +71,31 @@ class ArchiveResultsSmokeTest {
         assertEquals(outputs, server.children("").map { it.id }.toSet(), "移除结果记录不删除解压产出")
         session.clear()
         assertTrue(session.completedJobs.isEmpty())
+    }
+
+    @Test
+    fun `an accepted task without confirmed success never saves its password`() = smoke { scope ->
+        val server = FakePikPakServer()
+        val archive = server.addArchive("pack.zip", mapOf("a.txt" to byteArrayOf(1)), password = "unverified")
+        val unavailable = AtomicBoolean(true)
+        val http = server.httpClient()
+        http.plugin(HttpSend).intercept { request ->
+            if (unavailable.get() && request.url.encodedPath.endsWith("/decompress/v1/progress")) throw IOException("offline")
+            execute(request)
+        }
+        val provider = server.provider(client(http))
+        val prefs = MemoryPreferences()
+        val drive = PikoDriveRepository(provider, prefs)
+        val session = ArchiveExtractSession(provider, drive, ArchivePasswordVault(provider, MemorySessionStore(), prefs), scope, 1.milliseconds)
+        val file = drive.listAllFiles("").getOrThrow().single { it.id == archive.node.id }
+        val commands = ArchiveCommands(session)
+        session.extractEntries(file, listOf("a.txt"), "unverified")
+        awaitUntil("进度不可查询时记为失败") { session.completedJobs.size == 1 }
+        val record = session.completedJobs.single()
+        assertEquals(ArchiveCompletion.FAILED, assertIs<ArchiveJobStatus.Finished>(record.status).outcome)
+        assertNotNull(record.remoteTaskId)
+        assertTrue(session.savedPasswords.value.isEmpty())
+        assertIs<ActionAvailability.Available>(commands.startAvailability(listOf(file)))
     }
 
     @Test
