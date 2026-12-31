@@ -105,7 +105,7 @@ jobs:
           assert 'pluginManagement' not in original
           settings.write_text('pluginManagement {\n    repositories {\n        gradlePluginPortal()\n        mavenCentral()\n    }\n}\n\n' + original)
           PY
-      - name: Link PikoKit and copy Compose resources
+      - name: Link Debug PikoKit and copy Compose resources
         shell: bash
         env:
           KONAN_INIT_SCRIPT: ${{ steps.konan.outputs.init-script }}
@@ -114,10 +114,21 @@ jobs:
           test -f "$KONAN_INIT_SCRIPT"
           STAGE="$RUNNER_TEMP/piko-stage"
           mkdir -p "$STAGE/app"
+          # Keep a timestamped record of host resources throughout native linking.
+          (
+            while true; do
+              date -u
+              free -m
+              ps -eo pid,comm,rss --sort=-rss | head -n 8 || true
+              sleep 30
+            done
+          ) >> dist/logs/resource-usage.log 2>&1 &
+          monitor_pid=$!
+          trap 'kill "$monitor_pid" 2>/dev/null || true' EXIT
           PLATFORM_NAME=iphoneos ARCHS=arm64 BUILT_PRODUCTS_DIR="$STAGE" UNLOCALIZED_RESOURCES_FOLDER_PATH=app \
-            ./gradlew --init-script "$KONAN_INIT_SCRIPT" :ui:linkReleaseFrameworkIosArm64 :ui:syncComposeResourcesForIos \
+            ./gradlew --init-script "$KONAN_INIT_SCRIPT" :ui:linkDebugFrameworkIosArm64 :ui:syncComposeResourcesForIos \
             --no-daemon --max-workers=1 --console=plain --stacktrace 2>&1 | tee dist/logs/kotlin-link.log
-          test -s ui/build/bin/iosArm64/releaseFramework/PikoKit.framework/PikoKit
+          test -s ui/build/bin/iosArm64/debugFramework/PikoKit.framework/PikoKit
           test -d "$STAGE/app/compose-resources"
           mkdir -p dist/resources
           cp -R "$STAGE/app/compose-resources" dist/resources/
@@ -129,7 +140,7 @@ jobs:
         run: |
           set -euo pipefail
           test -d "$IOS_SDK"
-          FRAMEWORK="$PWD/ui/build/bin/iosArm64/releaseFramework"
+          FRAMEWORK="$PWD/ui/build/bin/iosArm64/debugFramework"
           if command -v ios-arm64-swiftc >/dev/null; then
             SWIFT=(ios-arm64-swiftc)
           elif command -v swiftc >/dev/null; then
@@ -139,7 +150,7 @@ jobs:
             exit 1
           fi
           "${SWIFT[@]}" -version
-          "${SWIFT[@]}" -swift-version 5 -O -parse-as-library -module-name Piko \
+          "${SWIFT[@]}" -swift-version 5 -Onone -parse-as-library -module-name Piko \
             -F "$FRAMEWORK" -framework PikoKit -lsqlite3 \
             iosApp/Piko/*.swift -o dist/Piko 2>&1 | tee dist/logs/swift-link.log
           file dist/Piko | tee dist/logs/binary.txt
@@ -206,7 +217,7 @@ jobs:
       - name: Upload experimental IPA
         uses: actions/upload-artifact@v6
         with:
-          name: piko-ios-arm64-1.7.6-linux-adhoc
+          name: piko-ios-arm64-1.7.6-linux-debug-adhoc
           path: ${{ steps.pack.outputs.ipa-path }}
           if-no-files-found: error
           retention-days: 7
