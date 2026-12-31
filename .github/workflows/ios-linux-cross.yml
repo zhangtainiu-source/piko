@@ -1,0 +1,190 @@
+name: Piko Linux iOS Cross-build (Experimental)
+
+# Separate branch only. No signing secrets or App Store publishing.
+on:
+  push:
+    branches: ['build/linux-ios-1.7.6']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: piko-linux-cross-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-ios:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      VERSION: '1.7.6'
+      BUNDLE_ID: dev.piko.pikpak.ios
+      GRADLE_OPTS: '-Dorg.gradle.daemon=false'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Stage Apple SDK and Swift cross compiler
+        id: apple
+        uses: ShintoKosei/apple-cross-action/actions/setup@b44ef1cf5d4b17e302b167d58771d9580e89870c
+        with:
+          accept-apple-sdk-license: 'true'
+          enable-ios: 'true'
+          ios-deployment-target: '15.0'
+          install-swift: 'true'
+      - name: Configure Kotlin Native Apple targets
+        id: konan
+        uses: ShintoKosei/apple-cross-action/actions/setup-kotlin-native@b44ef1cf5d4b17e302b167d58771d9580e89870c
+        with:
+          kotlin-version: '2.4.21'
+          compose-version: '1.13.0-rc01'
+          targets: 'ios_arm64,ios_simulator_arm64'
+      - name: Check host tools and configure memory
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/logs
+          free -m
+          df -h .
+          java -version
+          chmod +x gradlew
+          python3 - <<'PY'
+          from pathlib import Path
+          mem = int(next(l.split()[1] for l in Path('/proc/meminfo').read_text().splitlines() if l.startswith('MemTotal:'))) // 1024
+          cg = Path('/sys/fs/cgroup/memory.max')
+          if cg.exists() and cg.read_text().strip().isdigit():
+              mem = min(mem, int(cg.read_text().strip()) // (1024 * 1024))
+          heap = max(2048, min(11264, mem - 3584))
+          p = Path('gradle.properties')
+          overrides = {
+              'org.gradle.jvmargs': f'-Xmx{heap}m -XX:MaxMetaspaceSize=1024m -XX:+UseG1GC -Dfile.encoding=UTF-8',
+              'kotlin.daemon.jvmargs': '-Xmx1024m -XX:MaxMetaspaceSize=512m -XX:+UseG1GC',
+              'org.gradle.parallel': 'false',
+              'org.gradle.tooling.parallel': 'false',
+              'org.gradle.workers.max': '1',
+              'org.gradle.configuration-cache': 'false',
+              'piko.enableAndroid': 'false',
+              'piko.enableIos': 'true',
+              'kotlin.native.disableCompilerDaemon': 'false',
+          }
+          lines = [l for l in p.read_text().splitlines() if l.split('=', 1)[0] not in overrides]
+          p.write_text('\n'.join(lines + [f'{k}={v}' for k, v in overrides.items()]) + '\n')
+          print(f'Effective RAM {mem} MiB; Gradle heap {heap} MiB')
+          PY
+      - name: Link PikoKit and copy Compose resources
+        shell: bash
+        env:
+          KONAN_INIT_SCRIPT: ${{ steps.konan.outputs.init-script }}
+        run: |
+          set -euo pipefail
+          test -f "$KONAN_INIT_SCRIPT"
+          STAGE="$RUNNER_TEMP/piko-stage"
+          mkdir -p "$STAGE/app"
+          PLATFORM_NAME=iphoneos ARCHS=arm64 BUILT_PRODUCTS_DIR="$STAGE" UNLOCALIZED_RESOURCES_FOLDER_PATH=app \
+            ./gradlew --init-script "$KONAN_INIT_SCRIPT" :ui:linkReleaseFrameworkIosArm64 :ui:syncComposeResourcesForIos \
+            --no-daemon --max-workers=1 --console=plain --stacktrace 2>&1 | tee dist/logs/kotlin-link.log
+          test -s ui/build/bin/iosArm64/releaseFramework/PikoKit.framework/PikoKit
+          test -d "$STAGE/app/compose-resources"
+          mkdir -p dist/resources
+          cp -R "$STAGE/app/compose-resources" dist/resources/
+          cp shared/src/jvmSharedMain/resources/dev/piko/shared/media/player/silero_vad_v5_16k.fp16 dist/resources/
+      - name: Cross compile the Swift application
+        shell: bash
+        env:
+          IOS_SDK: ${{ steps.apple.outputs.ios-sdk-path }}
+        run: |
+          set -euo pipefail
+          test -d "$IOS_SDK"
+          FRAMEWORK="$PWD/ui/build/bin/iosArm64/releaseFramework"
+          if command -v ios-arm64-swiftc >/dev/null; then
+            SWIFT=(ios-arm64-swiftc)
+          elif command -v swiftc >/dev/null; then
+            SWIFT=(swiftc -target arm64-apple-ios15.0 -sdk "$IOS_SDK")
+          else
+            echo 'No Swift cross compiler available' >&2
+            exit 1
+          fi
+          "${SWIFT[@]}" -version
+          "${SWIFT[@]}" -swift-version 5 -O -parse-as-library -module-name Piko \
+            -F "$FRAMEWORK" -framework PikoKit -lsqlite3 \
+            iosApp/Piko/*.swift -o dist/Piko 2>&1 | tee dist/logs/swift-link.log
+          file dist/Piko | tee dist/logs/binary.txt
+          test -s dist/Piko
+          grep -qi 'Mach-O.*arm64' dist/logs/binary.txt
+      - name: Prepare original Info.plist
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, plistlib
+          from pathlib import Path
+          p = plistlib.loads(Path('iosApp/Piko/Info.plist').read_bytes())
+          p.update({
+              'CFBundleExecutable': 'Piko',
+              'CFBundleIdentifier': os.environ['BUNDLE_ID'],
+              'CFBundleName': 'Piko',
+              'CFBundleShortVersionString': os.environ['VERSION'],
+              'CFBundleVersion': str(2000 + int(os.environ['GITHUB_RUN_NUMBER'])),
+              'MinimumOSVersion': '15.0',
+          })
+          Path('dist/Info.plist').write_bytes(plistlib.dumps(p))
+          PY
+          echo "BUILD_CODE=$((2000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
+      - name: Package ad-hoc IPA for personal re-signing
+        id: pack
+        uses: ShintoKosei/apple-cross-action/actions/package-ipa@b44ef1cf5d4b17e302b167d58771d9580e89870c
+        with:
+          app-name: Piko
+          bundle-id: dev.piko.pikpak.ios
+          version: ${{ env.BUILD_CODE }}
+          short-version: '1.7.6'
+          min-ios-version: '15.0'
+          arm64-binary: dist/Piko
+          info-plist-path: dist/Info.plist
+          icon-path: iosApp/Piko/Assets.xcassets/AppIcon.appiconset/icon-1024.png
+          resources-dir: dist/resources
+          codesign-identity: adhoc
+          package-format: ipa
+          strip-symbols: 'false'
+          check-linkage: 'true'
+          output-dir: dist-ios
+      - name: Validate IPA contents
+        shell: bash
+        env:
+          IPA: ${{ steps.pack.outputs.ipa-path }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, plistlib, zipfile
+          with zipfile.ZipFile(os.environ['IPA']) as z:
+              names = z.namelist()
+              app = 'Payload/Piko.app/'
+              for key in ('Piko', 'Info.plist', 'silero_vad_v5_16k.fp16'):
+                  assert z.getinfo(app + key).file_size > 0, key
+              assert any(n.startswith(app + 'compose-resources/') and not n.endswith('/') for n in names)
+              p = plistlib.loads(z.read(app + 'Info.plist'))
+              assert p['CFBundleIdentifier'] == 'dev.piko.pikpak.ios'
+              assert p['CFBundleShortVersionString'] == '1.7.6'
+              assert p['MinimumOSVersion'] == '15.0'
+              assert any('piko' in item.get('CFBundleURLSchemes', []) for item in p['CFBundleURLTypes'])
+              print('IPA executable, version, bundle identifier, media URL scheme and resources verified.')
+          PY
+      - name: Upload experimental IPA
+        uses: actions/upload-artifact@v6
+        with:
+          name: piko-ios-arm64-1.7.6-linux-adhoc
+          path: ${{ steps.pack.outputs.ipa-path }}
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: piko-linux-cross-logs
+          path: dist/logs/
+          if-no-files-found: ignore
+          retention-days: 7
