@@ -36,9 +36,33 @@ jobs:
           enable-ios: 'true'
           ios-deployment-target: '15.0'
           install-swift: 'true'
+      - name: Checkout pinned cross-toolchain source
+        uses: actions/checkout@v5
+        with:
+          repository: ShintoKosei/apple-cross-action
+          ref: b44ef1cf5d4b17e302b167d58771d9580e89870c
+          path: .apple-cross-toolchain
+          persist-credentials: false
+      - name: Match Kotlin release lambda bytecode ABI
+        shell: bash
+        run: |
+          set -euo pipefail
+          src=.apple-cross-toolchain/src/setup_kotlin_native.py
+          test "$(git hash-object "$src")" = "0a28dd24a23142aa2c728e3303da200864ea8d71"
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          p = Path('.apple-cross-toolchain/src/setup_kotlin_native.py')
+          s = p.read_text()
+          old = '        "-no-stdlib",'
+          assert s.count(old) == 1, 'Expected a unique compiler argument insertion point'
+          new = old + '\n        "-Xlambdas=class",'
+          p.write_text(s.replace(old, new, 1))
+          compile(p.read_text(), str(p), 'exec')
+          PYCODE
+          echo 'Kotlin overlay compiler now uses class-based lambdas; original ABI verification remains enabled.'
       - name: Configure Kotlin Native Apple targets
         id: konan
-        uses: ShintoKosei/apple-cross-action/actions/setup-kotlin-native@b44ef1cf5d4b17e302b167d58771d9580e89870c
+        uses: ./.apple-cross-toolchain/actions/setup-kotlin-native
         with:
           kotlin-version: '2.4.21'
           compose-version: '1.13.0-rc01'
