@@ -98,6 +98,12 @@ jobs:
           lines = [l for l in p.read_text().splitlines() if l.split('=', 1)[0] not in overrides]
           p.write_text('\n'.join(lines + [f'{k}={v}' for k, v in overrides.items()]) + '\n')
           print(f'Effective RAM {mem} MiB; Gradle heap {heap} MiB')
+          # The included build relies on Gradle's implicit plugin portal.
+          # Adding the overlay makes the repository list nonempty, suppressing that default.
+          settings = Path('build-logic/settings.gradle.kts')
+          original = settings.read_text()
+          assert 'pluginManagement' not in original
+          settings.write_text('pluginManagement {\n    repositories {\n        gradlePluginPortal()\n        mavenCentral()\n    }\n}\n\n' + original)
           PY
       - name: Link PikoKit and copy Compose resources
         shell: bash
