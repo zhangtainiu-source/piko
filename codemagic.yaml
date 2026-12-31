@@ -51,13 +51,14 @@ workflows:
         from pathlib import Path
 
         mem_mb = int(subprocess.check_output(["sysctl", "-n", "hw.memsize"]).strip()) // (1024 * 1024)
-        gradle_heap_mb = max(3072, min(11264, mem_mb - 4096))
+        gradle_heap_mb = max(3072, min(11264, mem_mb - 2560))
         print(f"Detected {mem_mb} MiB RAM -> assigning -Xmx{gradle_heap_mb}m (G1GC) to in-process Gradle/K2Native JVM")
 
         path = Path("gradle.properties")
         text = path.read_text()
         overrides = {
             "org.gradle.jvmargs": f"-Xmx{gradle_heap_mb}m -XX:MaxMetaspaceSize=1024m -XX:+UseG1GC -Dfile.encoding=UTF-8",
+            "kotlin.compiler.execution.strategy": "in-process",
             "kotlin.daemon.jvmargs": "-Xmx1536m -XX:MaxMetaspaceSize=512m -XX:+UseG1GC",
             "piko.enableAndroid": "false",
             "piko.enableIos": "true",
@@ -149,6 +150,176 @@ workflows:
         set -euo pipefail
         mkdir -p dist
         OUT="dist/piko-ios-arm64-${VERSION}-unsigned.ipa"
+        APP="$PIKO_TEMP/Piko-unsigned.xcarchive/Products/Applications/Piko.app"
+        test -f "$APP/Piko"
+        rm -rf "$PIKO_TEMP/unsigned"
+        mkdir -p "$PIKO_TEMP/unsigned/Payload"
+        cp -R "$APP" "$PIKO_TEMP/unsigned/Payload/"
+        (cd "$PIKO_TEMP/unsigned" && zip -qry "$CM_BUILD_DIR/$OUT" Payload)
+        test -s "$OUT"
+        unzip -l "$OUT" "Payload/Piko.app/Piko" > /dev/null
+        unzip -l "$OUT" "Payload/Piko.app/compose-resources/*" > /dev/null
+        unzip -l "$OUT" "Payload/Piko.app/silero_vad_v5_16k.fp16" > /dev/null
+        unzip -p "$OUT" "Payload/Piko.app/Info.plist" > "$PIKO_TEMP/ipa-Info.plist"
+        echo "DTSDKName=$(plutil -extract DTSDKName raw "$PIKO_TEMP/ipa-Info.plist")"
+        test "$(plutil -extract MinimumOSVersion raw "$PIKO_TEMP/ipa-Info.plist")" = "15.0"
+        test "$(plutil -extract CFBundleShortVersionString raw "$PIKO_TEMP/ipa-Info.plist")" = "$VERSION"
+        test "$(plutil -extract CFBundleURLTypes.0.CFBundleURLSchemes.0 raw "$PIKO_TEMP/ipa-Info.plist")" = "piko"
+        test "$(plutil -extract CFBundleVersion raw "$PIKO_TEMP/ipa-Info.plist")" = "$VERSION_CODE"
+        ls -lh dist
+    artifacts:
+    - dist/*.ipa
+    - dist/logs/*.log
+  piko-ios-debug:
+    name: Piko 1.7.6 - Debug (M2 low-memory test IPA)
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      xcode: latest
+      java: 21
+      vars:
+        VERSION: 1.7.6
+        CONFIGURATION_NAME: Debug
+        GRADLE_OPTS: -Dorg.gradle.daemon=false
+    cache:
+      cache_paths:
+      - ~/.gradle/caches
+      - ~/.gradle/wrapper
+    scripts:
+    - name: Prepare build environment
+      script: |
+        #!/bin/bash
+        set -euo pipefail
+        cd "$CM_BUILD_DIR"
+        PIKO_TEMP="$(mktemp -d "${TMPDIR:-/tmp}/piko-ci.XXXXXXXX")"
+        VERSION_CODE="$((1000 + BUILD_NUMBER))"
+        echo "PIKO_TEMP=$PIKO_TEMP" >> "$CM_ENV"
+        echo "VERSION_CODE=$VERSION_CODE" >> "$CM_ENV"
+        echo "RAM (MiB): $(( $(sysctl -n hw.memsize) / 1024 / 1024 )), CPUs: $(sysctl -n hw.ncpu)"
+        xcodebuild -version
+        xcrun --sdk iphoneos --show-sdk-version
+        java -version
+        chmod +x gradlew
+        command -v xcodegen >/dev/null || brew install xcodegen
+    - name: Test media import parser
+      script: |
+        #!/bin/bash
+        set -euo pipefail
+        cd "$CM_BUILD_DIR"
+        set -euo pipefail
+        [[ "$VERSION" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
+        [[ "$VERSION_CODE" =~ ^[0-9]+$ ]]
+        swiftc iosApp/Piko/PikoMediaList.swift scripts/MediaImportTests.swift -o "$PIKO_TEMP/media-tests"
+        "$PIKO_TEMP/media-tests"
+    - name: Configure Gradle for M2 memory
+      script: |
+        #!/bin/bash
+        set -euo pipefail
+        cd "$CM_BUILD_DIR"
+        python3 - <<'PYCODE'
+        import subprocess
+        from pathlib import Path
+
+        mem_mb = int(subprocess.check_output(["sysctl", "-n", "hw.memsize"]).strip()) // (1024 * 1024)
+        gradle_heap_mb = max(3072, min(11264, mem_mb - 2560))
+        print(f"Detected {mem_mb} MiB RAM -> assigning -Xmx{gradle_heap_mb}m (G1GC) to in-process Gradle/K2Native JVM")
+
+        path = Path("gradle.properties")
+        text = path.read_text()
+        overrides = {
+            "org.gradle.jvmargs": f"-Xmx{gradle_heap_mb}m -XX:MaxMetaspaceSize=1024m -XX:+UseG1GC -Dfile.encoding=UTF-8",
+            "kotlin.compiler.execution.strategy": "in-process",
+            "kotlin.daemon.jvmargs": "-Xmx1536m -XX:MaxMetaspaceSize=512m -XX:+UseG1GC",
+            "piko.enableAndroid": "false",
+            "piko.enableIos": "true",
+            "org.gradle.workers.max": "1",
+            "org.gradle.parallel": "false",
+            "org.gradle.tooling.parallel": "false",
+            "kotlin.native.disableCompilerDaemon": "false",
+            "org.gradle.caching": "true",
+            "org.gradle.configuration-cache": "false",
+        }
+        lines = [line for line in text.splitlines() if line.split("=", 1)[0] not in overrides]
+        lines.extend(f"{key}={value}" for key, value in overrides.items())
+        path.write_text("\n".join(lines) + "\n")
+        PYCODE
+    - name: Compile and link PikoKit
+      script: |
+        #!/bin/bash
+        set -euo pipefail
+        cd "$CM_BUILD_DIR"
+        mkdir -p dist/logs
+        set -euo pipefail
+        chmod +x gradlew
+        CONFIG_LOWER="$(printf '%s' "$CONFIGURATION_NAME" | tr '[:upper:]' '[:lower:]')"
+        STAGE_DIR="$PIKO_TEMP/prelinked-stage"
+        rm -rf "$STAGE_DIR"
+        mkdir -p "$STAGE_DIR/app"
+        (
+          while true; do
+            sleep 60
+            echo "[heartbeat $(date -u +%H:%M:%SZ)] swap: $(sysctl -n vm.swapusage 2>/dev/null || echo n/a)"
+          done
+        ) &
+        HEARTBEAT_PID=$!
+        trap 'kill "$HEARTBEAT_PID" 2>/dev/null || true' EXIT
+
+        PLATFORM_NAME=iphoneos \
+        ARCHS=arm64 \
+        BUILT_PRODUCTS_DIR="$STAGE_DIR" \
+        UNLOCALIZED_RESOURCES_FOLDER_PATH="app" \
+        ./gradlew ":ui:link${CONFIGURATION_NAME}FrameworkIosArm64" :ui:syncComposeResourcesForIos \
+          --no-daemon --max-workers=1 --console=plain --stacktrace 2>&1 | tee "$CM_BUILD_DIR/dist/logs/kotlin-link.log"
+
+        FRAMEWORK_DIR="ui/build/bin/iosArm64/${CONFIG_LOWER}Framework/PikoKit.framework"
+        test -f "$FRAMEWORK_DIR/PikoKit"
+        test -d "$STAGE_DIR/app/compose-resources"
+
+        cd iosApp
+        command -v xcodegen >/dev/null || brew install xcodegen
+        xcodegen generate
+        ls -d Piko.xcodeproj
+        SDK_NAME="$(xcodebuild -project Piko.xcodeproj -scheme Piko -configuration "$CONFIGURATION_NAME" -destination "generic/platform=iOS" -showBuildSettings | awk -F ' = ' '$1 ~ /^[[:space:]]*SDK_NAME$/ {if (!seen++) print $2}')"
+        test -n "$SDK_NAME"
+        echo "Resolved Xcode SDK_NAME=$SDK_NAME"
+        cd "$CM_BUILD_DIR"
+
+        XCODE_FW_DIR="ui/build/xcode-frameworks/$CONFIGURATION_NAME/$SDK_NAME"
+        rm -rf "$XCODE_FW_DIR" ui/build/prelinked-compose-resources
+        mkdir -p "$XCODE_FW_DIR" ui/build/prelinked-compose-resources
+        cp -R "$FRAMEWORK_DIR" "$XCODE_FW_DIR/PikoKit.framework"
+        cp -R "$STAGE_DIR/app/compose-resources" "ui/build/prelinked-compose-resources/compose-resources"
+        test -f "$XCODE_FW_DIR/PikoKit.framework/PikoKit"
+        test -d "ui/build/prelinked-compose-resources/compose-resources"
+    - name: Archive unsigned Piko
+      script: |
+        #!/bin/bash
+        set -euo pipefail
+        cd "$CM_BUILD_DIR"
+        cd iosApp
+        set -euo pipefail
+        xcodebuild archive \
+          -project Piko.xcodeproj \
+          -scheme Piko \
+          -configuration "$CONFIGURATION_NAME" \
+          -destination "generic/platform=iOS" \
+          -archivePath "$PIKO_TEMP/Piko-unsigned.xcarchive" \
+          CODE_SIGNING_ALLOWED=NO \
+          CODE_SIGNING_REQUIRED=NO \
+          CODE_SIGN_IDENTITY= \
+          "MARKETING_VERSION=$VERSION" \
+          "CURRENT_PROJECT_VERSION=$VERSION_CODE" \
+          "PIKO_BUNDLE_ID=dev.piko.pikpak.ios" \
+          "PIKO_SKIP_KOTLIN_BUILD=YES" \
+          2>&1 | tee "$CM_BUILD_DIR/dist/logs/archive-unsigned.log"
+    - name: Package and verify IPA
+      script: |
+        #!/bin/bash
+        set -euo pipefail
+        cd "$CM_BUILD_DIR"
+        set -euo pipefail
+        mkdir -p dist
+        OUT="dist/piko-ios-arm64-${VERSION}-debug-unsigned.ipa"
         APP="$PIKO_TEMP/Piko-unsigned.xcarchive/Products/Applications/Piko.app"
         test -f "$APP/Piko"
         rm -rf "$PIKO_TEMP/unsigned"
